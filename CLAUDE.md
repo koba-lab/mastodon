@@ -134,5 +134,6 @@ git diff --stat <現行タグ> <新タグ> -- db/
 ## 既知の事情
 
 - `db/migrate/20180528141302_create_custom_filters.rb` は上流の `20180628181026_...` をリネームしたもの。内容は同一。上流版が復活していないか追随のたびに確認すること
+- サーバー名（`site_title`）は管理画面 > サーバー設定 > ブランディングで設定し、DB に保存済み（2026-12-03 確認）。`config/settings.yml` の既定値は上流どおり `Mastodon` のままにすること。既定値を書き換えると、サーバー名を `Mastodon` と比較する上流の spec が落ちる
 - `app/javascript/styles/ikadon*` の独自テーマは「塩漬け」方針。4.6 のデザイントークン刷新には追随していないが、`config/themes.yml` でコメントアウトされているため実害はない
 - 本番は PostgreSQL 16 (`ikatodon-db`) / Redis 7 (`ikatodon-redis`)。`docker-compose.yml` の db / redis サービスはコメントアウトされている
