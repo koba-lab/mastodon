@@ -63,7 +63,9 @@ RSpec.describe 'The well-known node-info endpoints' do
 
     let(:expected_metadata) do
       {
-        nodeName:	'Mastodon',
+        # イカトドン: config/settings.yml の site_title を独自の値にしているため、
+        # 上流の固定値 'Mastodon' ではなく設定値と比較する（instance_spec 等と同じ対応）
+        nodeName:	Setting.site_title,
         nodeDescription:	'',
         optInServerDirectory: 'true',
         optInServerRecommendation: false,
