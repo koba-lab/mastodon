@@ -128,7 +128,7 @@ flowchart TB
 | **`ufw`**                            | **非アクティブ（無効）**                                                                                                                                                                         | 実測                           |
 | **Redis の認証**                     | **無し**（`REDIS_PASSWORD` は空）。⚠️ **到達範囲（プライベート網からのみか、外部からも届くか）は未確認**（9.2節 #15、10節参照）                                                                  | 聞き取り（認証無しの部分のみ） |
 | `docker-compose.override.yml`        | 本家の `.gitignore` で除外（73行目）                                                                                                                                                             | 実測                           |
-| `.env.production`                    | 同じく除外（28行目）。各ホストに手置きで、**バックアップ無し**                                                                                                                                   | 実測                           |
+| `.env.production`                    | 同じく除外（28行目）。各ホストに手置き。正本は Google Drive に保管                                                                                                                               | 実測                           |
 | バックアップ cron                    | **未確認**。playbook に定義があるだけで、その playbook は壊れている                                                                                                                              | —                              |
 
 ### 2.2 `CLAUDE.md` との整合
@@ -191,8 +191,8 @@ Web サーバー本体を Cloudflare 経由にするかどうか（トラック 
   いない**ため、「3種類すべてが `127.0.0.1` にバインドしている」という言い方は不正確（この
   制約が当てはまるのは `web` と `streaming` のみ）。
 - `docker-compose.override.yml` は本家の `.gitignore` で除外されている（73行目）。
-- `.env.production` も同じく除外されている（28行目）。**各ホストに手置きで、バックアップが
-  無い**（聞き取り + `.gitignore` 確認。詳細は6節）。
+- `.env.production` も同じく除外されている（28行目）。各ホストに手置きで、正本は Google Drive
+  に保管している（聞き取り 2026-12-06 + `.gitignore` 確認。鍵ごとの扱いは6節）。
 
 compose ファイルのテンプレート化・構成管理（Ansible）の検討中の詳細は
 [`infrastructure/deploy-design.md`](infrastructure/deploy-design.md) を参照してください。
@@ -507,7 +507,7 @@ GitHub Actions によるデプロイ自動化（`releases/` + `current` 方式�
   playbook（`deploy-postgres.yml`）は存在しない `docker-compose.postgres16.yml` を参照して
   おり**実行できない**（既知の問題 #1）。
 - `restore.sh` が対話式で、緊急時に自動実行できない（既知の問題 #5）。
-- `.env.production` にバックアップが無い（既知の問題 #11）。
+- `.env.production` は Google Drive に保管済み（既知の問題 #11 は誤認だったため取り下げ）。
 
 PITR（WAL アーカイブ + ベースバックアップ）の方向性と、鍵ごとの喪失影響・保管方針の検討中の
 詳細は [`infrastructure/backup-design.md`](infrastructure/backup-design.md) を参照してください。
@@ -592,7 +592,7 @@ Mackerel を **Web 2台にも入れる**（DB には導入済み。⚠️ Web �
 | 8   | イメージタグを本家の `docker-compose.yml` に直接書いており毎リリース衝突する                                                                                                                               |
 | 9   | Docker の `json-file` ログに上限指定が無い                                                                                                                                                                 |
 | 10  | `ufw` が無効 / Redis に認証が無い / Docker ソケットのマウント（7.3節）                                                                                                                                     |
-| 11  | `.env.production` にバックアップが無い                                                                                                                                                                     |
+| 11  | ~~`.env.production` にバックアップが無い~~ → 誤認。Google Drive に保管済み（2026-12-06 確認）                                                                                                              |
 | 12  | ~~`error_page` が `500.html` に到達できない（4.2節）~~ → nginx の停止で解消（2026-11-22、4.6節）                                                                                                           |
 | 14  | ~~`nginx.conf` に `ssl_protocols TLSv1 TLSv1.1 TLSv1.2;` が残っている（4.2節）~~ → nginx の停止で解消（2026-11-22、4.6節）                                                                                 |
 | 17  | 使っていない `test.ika.queloud.net` の設定にあった Wasabi のホスト名が原因で、再起動時に nginx が起動せず、Web サーバー1台が約4日間止まっていた。2026-11-01 に `sites-enabled` から外して対処済み（4.4節） |
@@ -664,7 +664,7 @@ docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' 
 | 段階 | 内容                                                   | 依存 |
 | ---- | ------------------------------------------------------ | ---- |
 | 0    | 10節の未確認事項を埋める                               | —    |
-| 1    | 危険な既知問題の修正（#1 #2 #9 #10 #11）               | 0    |
+| 1    | 危険な既知問題の修正（#1 #2 #9 #10）                   | 0    |
 | 2    | Ansible で ufw / compose override を構成管理下に置く   | 0    |
 | 3    | デプロイ自動化（issue #876 本体）                      | 2    |
 | 4    | PITR（3 と並行可）                                     | 0    |

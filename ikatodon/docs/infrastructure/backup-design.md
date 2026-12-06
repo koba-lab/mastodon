@@ -27,7 +27,7 @@ ai-review: disabled
   （`deploy-postgres.yml`）は存在しない `docker-compose.postgres16.yml` を参照しており
   実行できない状態（既知の問題）。
 - `restore.sh` が対話式で、緊急時に自動実行できない（既知の問題）。
-- `.env.production` にバックアップが無い（下記参照）。
+- `.env.production` は Google Drive に保管済み（2026-12-06 確認。鍵ごとの扱いは下記参照）。
 
 ---
 
@@ -91,8 +91,8 @@ PITR を整えても、`ACTIVE_RECORD_ENCRYPTION_*` のような復号不能系�
 手間が生じる。緊急時に人が直接 `restore.sh` を叩くような手動復旧作業との相性が悪い。ワーク
 フローのログへ誤って秘密値を出力してしまう事故のリスクも伴う。
 
-**現時点の見立て**: `.env.production` のバックアップ問題への解決策としては、GitHub Secrets
-は主役にならない。主役は個人の保管庫のままとする方向。GitHub Secrets は、サーバーへの
+**現時点の見立て**: `.env.production` の保管先としては、GitHub Secrets は主役にならない。
+主役は現在の Google Drive（個人の保管庫）のままとする方向。GitHub Secrets は、サーバーへの
 配布を自動化する用途では有用な選択肢だが、それは「バックアップ」とは別の話として区別する
 （採用するかどうかは実施時にあらためて検討する）。
 
