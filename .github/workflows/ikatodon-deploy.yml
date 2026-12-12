@@ -179,7 +179,7 @@ jobs:
 
           # cloudflared は IPv6 で Cloudflare につなぐことがあり、そのとき origin_ip は IPv6 になる。
           # runner は IPv6 を使えないので IPv4 に戻す。ConoHa VPS の IPv6 は末尾 4 つに IPv4 を
-          # そのまま書いた形（2400:...:163:44:167:100 → 163.44.167.100）。C 案にしたら見直す
+          # そのまま書いた形（2400:...:192:0:2:10 → 192.0.2.10、例示用アドレス）。C 案にしたら見直す
           mapfile -t ssh_ips < <(printf '%s\n' "${origins[@]}" | python3 -c '
           import ipaddress, sys
           for line in sys.stdin:
