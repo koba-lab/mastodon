@@ -53,10 +53,11 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          # yq は runner に入っている mikefarah/yq
-          web=$(yq '.services.web.image' docker-compose.yml)
-          sidekiq=$(yq '.services.sidekiq.image' docker-compose.yml)
-          streaming=$(yq '.services.streaming.image' docker-compose.yml)
+          # yq は runner に入っている mikefarah/yq。sidekiq の image は web のアンカーを参照しているので explode で展開して読む
+          read_compose() { yq "explode(.) | $1" docker-compose.yml; }
+          web=$(read_compose .services.web.image)
+          sidekiq=$(read_compose .services.sidekiq.image)
+          streaming=$(read_compose .services.streaming.image)
           version=${web#ghcr.io/koba-lab/ikatodon:}
           if [ "$web" != "ghcr.io/koba-lab/ikatodon:$version" ] ||
              [ "$sidekiq" != "ghcr.io/koba-lab/ikatodon:$version" ] ||
@@ -69,8 +70,8 @@ jobs:
             echo "::error::タグが vX.Y.Z または vX.Y.Z.N の形ではない: $version"
             exit 1
           fi
-          repository=$(yq '.services.web.environment.GITHUB_REPOSITORY' docker-compose.yml)
-          source_tag=$(yq '.services.web.environment.SOURCE_TAG' docker-compose.yml)
+          repository=$(read_compose .services.web.environment.GITHUB_REPOSITORY)
+          source_tag=$(read_compose .services.web.environment.SOURCE_TAG)
           if [ "$repository" != koba-lab/mastodon ] || [ "$source_tag" != "$version" ]; then
             echo "::error::web の GITHUB_REPOSITORY / SOURCE_TAG が koba-lab/mastodon / $version になっていない（$repository / $source_tag）"
             exit 1
