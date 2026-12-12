@@ -1,21 +1,17 @@
 name: Deploy
 
-# 本番デプロイ。ikatodon/ansible/deploy.yml を実行し、Web サーバーを 1 台ずつ入れ替える。
-# 方式と前提は ikatodon/docs/deploy.md を参照。
+# 本番デプロイ。Web サーバーへ SSH し、1 台ずつ入れ替える。方式と前提は ikatodon/docs/deploy.md を参照。
 #
 # このリポジトリはパブリックで、Actions のログは誰でも読める。鍵とトークンは Environment の
-# secrets に入れる。Web サーバーの IP は Cloudflare から引き、ログには出さない（no_log）。
+# secrets に入れる。Web サーバーの IP は Cloudflare から引き、見つけた時点でマスクに登録する。
 # artifact は上げない。
 
 on:
   workflow_dispatch:
+    # デプロイするバージョンは入力させず、ikatodon ブランチの docker-compose.yml から読む
     inputs:
-      version:
-        description: デプロイするタグ（例 v5.0.2）。ikatodon ブランチの docker-compose.yml と一致していること
-        required: true
-        type: string
       dry_run:
-        description: dry run（--check）。本番と同じ流れを通すが、git pull・compose pull・migration はせず、コンテナとトンネルには触らない
+        description: dry run。SSH や確認は本番と同じに行うが、git pull・compose pull・migration はせず、トンネルとコンテナは docker compose --dry-run で予測だけする
         required: false
         type: boolean
         default: true
@@ -30,35 +26,114 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 承認待ちの前に走る。デプロイするバージョンを実行画面に出し、承認する前に確かめられるようにする
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - name: Check the branch
+        if: github.ref != 'refs/heads/ikatodon'
+        run: |
+          echo "::error::ikatodon ブランチから実行する"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: docker-compose.yml
+          sparse-checkout-cone-mode: false
+
+      # web・sidekiq は ghcr.io/koba-lab/ikatodon、streaming は ghcr.io/koba-lab/ikatodon-streaming で、
+      # タグがすべて同じであること
+      - name: Read the version from docker-compose.yml
+        id: read
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # yq は runner に入っている mikefarah/yq
+          web=$(yq '.services.web.image' docker-compose.yml)
+          sidekiq=$(yq '.services.sidekiq.image' docker-compose.yml)
+          streaming=$(yq '.services.streaming.image' docker-compose.yml)
+          version=${web#ghcr.io/koba-lab/ikatodon:}
+          if [ "$web" != "ghcr.io/koba-lab/ikatodon:$version" ] ||
+             [ "$sidekiq" != "ghcr.io/koba-lab/ikatodon:$version" ] ||
+             [ "$streaming" != "ghcr.io/koba-lab/ikatodon-streaming:$version" ]; then
+            echo "::error::docker-compose.yml のイメージがそろっていない（web: $web / sidekiq: $sidekiq / streaming: $streaming）"
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::タグが vX.Y.Z の形ではない: $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mode=本番; [ "$DRY_RUN" = true ] && mode="dry run"
+          echo "::notice::デプロイするバージョン: $version（$mode）"
+          echo "### デプロイするバージョン: \`$version\`（$mode）" >> "$GITHUB_STEP_SUMMARY"
+
   deploy:
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # 承認付きの Environment（ikatodon ブランチ限定）。承認されるまで secrets はジョブに渡らない
     environment: production
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      DEPLOY_CLOUDFLARE_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_TOKEN }}
+      SITE_URL: https://ika.queloud.net
+      TUNNEL_NAME: ikatodon-web
     defaults:
       run:
-        working-directory: ikatodon/ansible
+        # 各 step の先頭で読み込む共通の関数（下の「Define helpers」で書き出す）
+        shell: bash -euo pipefail {0}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          # 直下のファイル（docker-compose.yml）も一緒に取れる（cone モード）
-          sparse-checkout: ikatodon/ansible
-
-      - name: Check the version input
-        env:
-          VERSION: ${{ inputs.version }}
+      # 各 step から使う関数をまとめて書き出す。ファイルは runner の一時ディレクトリにだけ置く
+      - name: Define helpers
         run: |
-          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::version は vX.Y.Z の形で指定する"
-            exit 1
-          fi
+          cat > "$RUNNER_TEMP/helpers.sh" <<'EOF'
+          # Cloudflare API（cloudflared の Read だけのトークン）
+          cf() { curl -fsS -H "Authorization: Bearer $DEPLOY_CLOUDFLARE_TOKEN" "https://api.cloudflare.com/client/v4/$1"; }
 
-      - name: Install Ansible
-        run: |
-          python3 -m venv "$RUNNER_TEMP/ansible"
-          "$RUNNER_TEMP/ansible/bin/pip" install --quiet -r requirements.txt
-          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+          # トンネルに今つながっているコネクタの origin_ip（再接続待ちの接続は数えない）
+          origin_ips() {
+            cf "accounts/$CF_ACCOUNT_ID/cfd_tunnel/$CF_TUNNEL_ID/connections" |
+              jq -er '[.result[].conns[] | select(.is_pending_reconnect == false) | .origin_ip] | unique | .[]'
+          }
+
+          # origin_ip にその IP のコネクタがあるか
+          # grep -q は途中で読むのをやめ、pipefail で失敗扱いになるので使わない
+          connected() { origin_ips | grep -xF "$1" > /dev/null; }
+
+          # その IP のコネクタが現れるまで待つ（最大 3 分）
+          wait_connected() {
+            for _ in $(seq 18); do
+              connected "$1" && return 0
+              sleep 10
+            done
+            echo "::error::$2 のコネクタが Cloudflare に戻らない"
+            return 1
+          }
+
+          # Web サーバーで実行する（mastodon ユーザー）
+          on() { local ip=$1; shift; ssh "mastodon@$ip" "$@"; }
+
+          # Web サーバーで変更するコマンドを実行する。dry run では実行せず、コマンドだけ表示する（IP は出さない）
+          on_change() {
+            local ip=$1; shift
+            if [ "$DRY_RUN" = true ]; then
+              echo "（dry run のため実行しない）$*"
+            else
+              on "$ip" "$@"
+            fi
+          }
+
+          # dry run では docker compose に --dry-run を付ける
+          compose_flags() { [ "$DRY_RUN" = true ] && echo --dry-run || true; }
+          EOF
+          echo "BASH_ENV=$RUNNER_TEMP/helpers.sh" >> "$GITHUB_ENV"
 
       - name: Set up SSH
         env:
@@ -68,41 +143,179 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
+          # known_hosts は IP を書かずホスト鍵だけ（* ssh-ed25519 ...）。鍵が違うホストにはつながらない
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<'EOF'
+          Host *
+            BatchMode yes
+            StrictHostKeyChecking yes
+            ConnectTimeout 15
+            ServerAliveInterval 15
+            ControlMaster auto
+            ControlPath ~/.ssh/cm-%C
+            ControlPersist 120
+          EOF
 
-      # Ansible は Web サーバーの IP を Cloudflare から見つける。SSH のエラーなどで IP がログに出ても
-      # 伏せられるよう、先にここで同じ API を引き、見つかった IP をすべてマスクに登録しておく
-      - name: Mask the web server IPs
-        env:
-          DEPLOY_CLOUDFLARE_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_TOKEN }}
+      # Web サーバーの IP は secrets に持たず、トンネルのコネクタから見つける。
+      # 見つけた IP は、ログに出る前にマスクに登録する
+      - name: Find the web servers
         run: |
-          set -euo pipefail
-          cf() { curl -fsS -H "Authorization: Bearer $DEPLOY_CLOUDFLARE_TOKEN" "https://api.cloudflare.com/client/v4/$1"; }
-          account=$(cf accounts | jq -er '.result[0].id')
+          account=$(cf accounts | jq -er 'if (.result | length) == 1 then .result[0].id else error("アカウントが 1 つではない") end')
           echo "::add-mask::$account"
-          tunnel=$(cf "accounts/$account/cfd_tunnel?name=ikatodon-web&is_deleted=false" | jq -er '.result[0].id')
+          tunnel=$(cf "accounts/$account/cfd_tunnel?name=$TUNNEL_NAME&is_deleted=false" |
+            jq -er 'if (.result | length) == 1 then .result[0].id else error("トンネルが 1 つではない") end')
           echo "::add-mask::$tunnel"
-          # 取得に失敗したら、マスクしないまま先へ進まないようここで止める
-          ips=$(cf "accounts/$account/cfd_tunnel/$tunnel/connections" | jq -er '[.result[].conns[].origin_ip] | unique | .[]')
-          for ip in $ips; do
-            echo "::add-mask::$ip"
+          echo "CF_ACCOUNT_ID=$account" >> "$GITHUB_ENV"
+          echo "CF_TUNNEL_ID=$tunnel" >> "$GITHUB_ENV"
+          export CF_ACCOUNT_ID=$account CF_TUNNEL_ID=$tunnel
+
+          mapfile -t origins < <(origin_ips)
+          for ip in "${origins[@]}"; do echo "::add-mask::$ip"; done
+          if [ "${#origins[@]}" -ne 2 ]; then
+            echo "::error::トンネルにつながっている Web サーバーが 2 台ではない（${#origins[@]} 台）。片方だけの状態では始めない"
+            exit 1
+          fi
+
+          # cloudflared は IPv6 で Cloudflare につなぐことがあり、そのとき origin_ip は IPv6 になる。
+          # runner は IPv6 を使えないので IPv4 に戻す。ConoHa VPS の IPv6 は末尾 4 つに IPv4 を
+          # そのまま書いた形（2400:...:163:44:167:100 → 163.44.167.100）。C 案にしたら見直す
+          mapfile -t ssh_ips < <(printf '%s\n' "${origins[@]}" | python3 -c '
+          import ipaddress, sys
+          for line in sys.stdin:
+              ip = ipaddress.ip_address(line.strip())
+              if ip.version == 4:
+                  print(ip)
+                  continue
+              octets = [g.lstrip("0") or "0" for g in ip.exploded.split(":")[-4:]]
+              if not all(o.isdigit() and int(o) <= 255 for o in octets):
+                  sys.exit("origin_ip から IPv4 を求められない")
+              print(".".join(octets))
+          ')
+          for ip in "${ssh_ips[@]}"; do echo "::add-mask::$ip"; done
+          # 同じサーバーが IPv4 と IPv6 の両方でつないでいると重複する。そのまま進むと
+          # 「もう片方」も同じサーバーを指し、唯一のトンネルを止めてしまうので止める
+          if [ "$(printf '%s\n' "${ssh_ips[@]}" | sort -u | wc -l)" -ne 2 ]; then
+            echo "::error::IPv4 に戻した接続先が 2 台に分かれていない"
+            exit 1
+          fi
+
+          # ログに出すのは node1 / node2 という名前だけ
+          for i in 1 2; do
+            echo "NODE${i}_SSH=${ssh_ips[$((i - 1))]}" >> "$GITHUB_ENV"
+            echo "NODE${i}_ORIGIN=${origins[$((i - 1))]}" >> "$GITHUB_ENV"
+          done
+          echo "node1 / node2 を見つけた"
+
+      - name: Preflight
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          for path in /health /api/v1/streaming/health; do
+            curl -fsS -o /dev/null "$SITE_URL$path"
+            echo "サイト $path: OK"
           done
 
-      - name: Deploy
-        env:
-          VERSION: ${{ inputs.version }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          DEPLOY_CLOUDFLARE_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_TOKEN }}
-          GHCR_TOKEN: ${{ github.token }}
-          ANSIBLE_FORCE_COLOR: 'true'
+          # パッケージは非公開なので、ワークフローの GITHUB_TOKEN（packages: read）で読む
+          for repo in ikatodon ikatodon-streaming; do
+            token=$(curl -fsS -u "github-actions:$GHCR_TOKEN" "https://ghcr.io/token?scope=repository:koba-lab/$repo:pull" | jq -er .token)
+            echo "::add-mask::$token"
+            status=$(curl -sS -o /dev/null -w '%{http_code}' -I \
+              -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://ghcr.io/v2/koba-lab/$repo/manifests/$VERSION")
+            if [ "$status" != 200 ]; then
+              echo "::error::ghcr.io/koba-lab/$repo:$VERSION が見つからない（HTTP $status）"
+              exit 1
+            fi
+            echo "ghcr.io/koba-lab/$repo:$VERSION: OK"
+          done
+
+      # git pull と compose pull はまだ入れ替えない（動いているコンテナには影響しない）
+      - name: Prepare
         run: |
-          check=()
-          if [ "$DRY_RUN" = true ]; then
-            check=(--check)
-            echo "::notice::dry run。git pull・compose pull・migration はせず、コンテナとトンネルには触らない"
-          fi
-          ansible-playbook deploy.yml "${check[@]}" -e "ikatodon_version=$VERSION"
+          for i in 1 2; do
+            ip_var=NODE${i}_SSH
+            ip=${!ip_var}
+            echo "::group::node$i"
+            on "$ip" 'docker compose version'
+            if [ "$DRY_RUN" = true ]; then
+              # git pull しない代わりに、pull できる状態か（ikatodon ブランチで、手を加えていないか）だけ見る
+              on "$ip" 'test "$(git -C ~/live rev-parse --abbrev-ref HEAD)" = ikatodon && test -z "$(git -C ~/live status --porcelain)"'
+              echo "（dry run のため実行しない）git pull / docker compose pull"
+            else
+              on "$ip" 'git -C ~/live pull --ff-only origin ikatodon'
+              # pull したあとの実際の compose 設定（override も含む）で、web・sidekiq・streaming の
+              # イメージがそれぞれ期待する値と完全一致する
+              # （config 全体は .env.production の中身を含むので取り寄せず、サービスごとのイメージだけを読む）
+              for pair in "web ghcr.io/koba-lab/ikatodon" "sidekiq ghcr.io/koba-lab/ikatodon" "streaming ghcr.io/koba-lab/ikatodon-streaming"; do
+                read -r service repo <<<"$pair"
+                actual=$(on "$ip" "cd ~/live && docker compose config --images $service")
+                if [ "$actual" != "$repo:$VERSION" ]; then
+                  echo "::error::node$i の $service が $repo:$VERSION になっていない（$actual）"
+                  exit 1
+                fi
+              done
+              on "$ip" 'cd ~/live && docker compose pull --quiet'
+            fi
+            echo "::endgroup::"
+          done
+
+      # 1 台で 1 回。未適用の migration が無ければ何もしない。
+      # docker compose exec は使わない（稼働中の古いコンテナで実行され、新しい migration が無いまま成功する）
+      - name: Pre-deployment migration
+        run: |
+          on_change "$NODE1_SSH" 'cd ~/live && docker compose run --rm web env SKIP_POST_DEPLOYMENT_MIGRATIONS=true bundle exec rails db:migrate'
+
+      # 1 台ずつ: もう片方のトンネルを確認 → トンネル停止 → 起動して healthy を待つ → health → トンネル起動 → コネクタ復帰を待つ。
+      # 途中で失敗したら、そのノードはトンネルを止めたまま終わる（もう片方が配信を続けるので 502 にならない）
+      - name: Swap one node at a time
+        run: |
+          flags=$(compose_flags)
+          for i in 1 2; do
+            other=$((3 - i))
+            ip_var=NODE${i}_SSH; ip=${!ip_var}
+            origin_var=NODE${i}_ORIGIN; origin=${!origin_var}
+            other_var=NODE${other}_ORIGIN; other_origin=${!other_var}
+            echo "::group::node$i"
+
+            if ! connected "$other_origin"; then
+              echo "::error::node$other のトンネルがつながっていない。止めると全断するので進めない"
+              exit 1
+            fi
+
+            echo "トンネルを止める（このノードへの振り分けを外す）"
+            on "$ip" "cd ~/ikatodon-web && docker compose $flags stop --timeout 45 tunnel"
+
+            echo "新しいイメージで起動し、healthy になるまで待つ"
+            on "$ip" "cd ~/live && docker compose $flags up -d --pull never --wait --wait-timeout 300"
+
+            echo "web と streaming が応答する"
+            on "$ip" 'curl -fsS -o /dev/null http://127.0.0.1:3000/health && curl -fsS -o /dev/null http://127.0.0.1:4000/api/v1/streaming/health'
+
+            echo "トンネルを起動する（振り分けに戻す）"
+            on "$ip" "cd ~/ikatodon-web && docker compose $flags up -d --pull never tunnel"
+
+            echo "このノードのコネクタが Cloudflare に戻るまで待つ"
+            wait_connected "$origin" "node$i"
+            echo "::endgroup::"
+          done
+
+      - name: Post-deployment migration
+        run: |
+          on_change "$NODE1_SSH" 'cd ~/live && docker compose run --rm web bundle exec rails db:migrate'
+
+      - name: Final check
+        run: |
+          for path in /health /api/v1/streaming/health; do
+            curl -fsS -o /dev/null "$SITE_URL$path"
+            echo "サイト $path: OK"
+          done
+          for i in 1 2; do
+            origin_var=NODE${i}_ORIGIN
+            connected "${!origin_var}" || { echo "::error::node$i のトンネルがつながっていない"; exit 1; }
+            echo "node$i のトンネル: OK"
+          done
 
       - name: Remove SSH key
         if: always()

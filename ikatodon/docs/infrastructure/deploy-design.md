@@ -24,9 +24,9 @@ ai-review: disabled
 > 以下の nginx を前提にした案（テンプレート化、drain、隣のサーバーへのフォールバック）は、
 > 実装に着手する時点で Tunnel を前提に見直す。
 >
-> 2026-12-12 にデプロイの方式を「GitHub Actions から Ansible で 1 台ずつ入れ替える」に決めた
-> （[`../deploy.md`](../deploy.md)）。下の「Ansible をデプロイに使う」を不採用とした判断は、Tunnel 移行で
-> 前提が変わったため置き換わっている。方式の判断は `../deploy.md` が優先する。
+> 2026-12-12 にデプロイの方式を「GitHub Actions から SSH で 1 台ずつ入れ替える」に決めた
+> （[`../deploy.md`](../deploy.md)）。Tunnel 移行で前提が変わったため、下の案は置き換わっている。
+> 方式の判断は `../deploy.md` が優先する。
 
 ---
 
