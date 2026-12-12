@@ -106,7 +106,7 @@ awk '{print "*", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
 
 ### 2. Cloudflare の API トークンを作る
 
-Cloudflare のダッシュボードで、権限が **Account → Cloudflare Tunnel → Read** だけのトークンを作る（Account Resources は対象のアカウントだけ）。アカウント ID とトンネル ID はこのトークンとトンネル名から引くので、別に登録しない。ikatodon-web に同じ権限のトークンがあれば、その値を使ってよい。
+Cloudflare のダッシュボードの **アカウント設定 → Access management → アカウント API トークン** で、権限が **アカウント全体 → Argo Tunnel (Legacy) → Read** だけのトークンを作る（画面上の名前は古いままだが、Cloudflare Tunnel の読み取り権限）。アカウント ID とトンネル ID はこのトークンとトンネル名から引くので、別に登録しない。ikatodon-web に同じ権限のトークンがあれば、その値を使ってよい。
 
 ### 3. Environment と secrets を作る（ブラウザ）
 
