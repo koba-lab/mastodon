@@ -13,10 +13,12 @@
 #
 # Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えない。ホストには Python を入れず、
 # Ansible のモジュールを使い捨てのコンテナ（docker run --rm）の中の Python で実行する。
+# ホストに置くのはラッパー 1 ファイルだけ。イメージは Docker 公式の Python をそのまま使う。
 #
-# モジュールはコンテナの中で動くので、中から呼ぶ docker compose と git もイメージに入れる。
-# ホストの Docker は docker.sock 経由で操作する。compose の相対パスはホストの Docker が
-# 解決するため、$HOME を同じパスでマウントする。
+# モジュールはコンテナの中で動くので、中から使うものをマウントする。
+# - ホストの docker CLI と compose プラグイン（ホストの Docker と同じバージョンのものを使う）
+# - docker.sock（ホストの Docker を操作する）
+# - $HOME を同じパスで（compose の相対パスはホストの Docker が解決するため）
 #
 # まだ Python が無いので、Python 不要の raw（SSH でコマンドを流すだけ）で実行する。
 # ---------------------------------------------------------------------------
@@ -24,20 +26,12 @@
   hosts: web
   gather_facts: false
   tasks:
-    - name: イメージとラッパーを置く
+    - name: Python のイメージを pull し、ラッパーを置く
       ansible.builtin.raw: |
         set -eu
-        dir="$HOME/.ikatodon"
-        mkdir -p "$dir/image"
-
-        # docker CLI 27 は Docker API 1.24 以降のデーモンと話せる（ホストの Docker が古くても動く）
-        cat > "$dir/image/Dockerfile" <<'DOCKERFILE'
-        FROM docker:27-cli
-        RUN apk add --no-cache python3 git openssh-client
-        DOCKERFILE
-        docker build --quiet --tag ikatodon-ansible-python "$dir/image" > /dev/null
-
-        cat > "$dir/python-in-docker" <<'WRAPPER'
+        docker pull --quiet '{{ python_image }}' > /dev/null
+        mkdir -p "$(dirname '{{ ansible_python_interpreter }}')"
+        cat > '{{ ansible_python_interpreter }}' <<'WRAPPER'
         #!/bin/sh
         # Ansible のモジュールを使い捨てのコンテナの中の Python で実行する。
         # ikatodon/ansible/deploy.yml が置くファイル。手で編集しない。
@@ -46,15 +40,15 @@
           --group-add "$(stat -c %g /var/run/docker.sock)" \
           --network host \
           -v /var/run/docker.sock:/var/run/docker.sock \
-          -v /etc/passwd:/etc/passwd:ro \
-          -v /etc/group:/etc/group:ro \
+          -v "$(command -v docker):/usr/bin/docker:ro" \
+          -v /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro \
           -v "$HOME:$HOME" \
           -e HOME \
           -w "$HOME" \
-          ikatodon-ansible-python python3 "$@"
+          {{ python_image }} python3 "$@"
         WRAPPER
-        chmod 755 "$dir/python-in-docker"
-      # 毎回同じ内容を書き、イメージもキャッシュから作り直すだけなので、変更として数えない
+        chmod 755 '{{ ansible_python_interpreter }}'
+      # 毎回同じ内容を書くだけなので、変更として数えない
       changed_when: false
 
 # ---------------------------------------------------------------------------
@@ -116,9 +110,9 @@
   hosts: web
   gather_facts: false
   tasks:
+    # ホストの git を使う（Ansible の Python 側に git が無くても動くように raw にしている）
     - name: ikatodon ブランチを pull する
-      ansible.builtin.command:
-        argv: [git, -C, '{{ live_dir }}', pull, --ff-only, origin, ikatodon]
+      ansible.builtin.raw: git -C '{{ live_dir }}' pull --ff-only origin ikatodon
       register: git_pull
       changed_when: "'Already up to date' not in git_pull.stdout"
 

@@ -23,9 +23,11 @@ all:
         live_dir: '{{ deploy_home }}/live'
         tunnel_dir: '{{ deploy_home }}/ikatodon-web'
         # Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えない。
-        # ホストに Python を入れず、モジュールはコンテナの中の Python で実行する。
-        # deploy.yml の最初の play が、イメージと、docker run するだけのラッパーを置く
-        ansible_python_interpreter: '{{ deploy_home }}/.ikatodon/python-in-docker'
+        # ホストに Python を入れず、モジュールは使い捨てのコンテナの中の Python で実行する。
+        # deploy.yml の最初の play が、docker run するだけのラッパーをここに置く
+        ansible_python_interpreter: '{{ deploy_home }}/.ikatodon/python3'
+        # Docker 公式の Python イメージ。デプロイのたびに pull するので、3.13 のパッチ更新は自動で入る
+        python_image: python:3.13-slim
     local:
       hosts:
         localhost:
