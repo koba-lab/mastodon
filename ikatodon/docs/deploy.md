@@ -127,3 +127,11 @@ Cloudflare のダッシュボードで、権限が **Account → Cloudflare Tunn
 ### 4. 実行する（ブラウザ）
 
 **Actions → Deploy → Run workflow**（ブランチは `ikatodon`）でタグを入れ、**Review deployments** で承認する。
+
+`dry_run` は既定でオンになっている。オンのときは確認（`ikatodon/ansible/check.yml`）だけを行う: `git pull` と Python イメージの pull、サイトの health、ghcr のタグ、Cloudflare のコネクタ、ホストでモジュールと `docker compose` が動くか（`--dry-run`）。動いているコンテナやトンネルには触らない。入れ替えるときは `dry_run` を外す。
+
+初めて使うときは、次の順に試す。
+
+1. `dry_run` オンで、今の本番のバージョンを指定する
+2. `dry_run` オフで、今の本番のバージョンを指定する。イメージが同じなのでコンテナは入れ替わらず、トンネルを 1 台ずつ止めて戻す流れだけが通る
+3. 新しいバージョンで本番のデプロイ

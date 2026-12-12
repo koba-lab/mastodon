@@ -5,80 +5,13 @@
 # GitHub Actions の「Deploy」ワークフローから実行する。手で実行する場合も、環境変数
 # DEPLOY_HOST_1 / DEPLOY_HOST_2 / CLOUDFLARE_* を同じように渡す。
 #
+# 最初に check.yml（確認だけ）を実行し、通ったら入れ替えに進む。
+#
 # どこかで失敗したら、その時点で止まる。入れ替え中のノードで失敗した場合は、そのノードの
 # トンネルを止めたままにする（もう片方のノードが配信を続けるので 502 にならない）。
 
-# ---------------------------------------------------------------------------
-# 0. 新しいコードと Python のイメージを取ってくる
-#
-# モジュールを実行する Python はコンテナの中にある（inventory.yml、python-in-docker）。
-# そのラッパーは ~/live に届くので、まず git pull する。ここは Python を使わない raw で実行する。
-# ---------------------------------------------------------------------------
-- name: 新しいコードと Python のイメージを取ってくる
-  hosts: web
-  gather_facts: false
-  tasks:
-    - name: ikatodon ブランチを pull する
-      ansible.builtin.raw: git -C '{{ live_dir }}' pull --ff-only origin ikatodon
-      register: git_pull
-      changed_when: "'Already up to date' not in git_pull.stdout"
-
-    # python-in-docker と同じイメージ。毎回 pull するので、パッチ更新は自動で入る
-    - name: Python のイメージを pull する
-      ansible.builtin.raw: docker pull --quiet python:3.13-slim
-      changed_when: false
-
-# ---------------------------------------------------------------------------
-# 1. 始める前の確認（何も変更しない）
-# ---------------------------------------------------------------------------
-- name: 始める前の確認
-  hosts: localhost
-  gather_facts: false
-  tasks:
-    - name: バージョンの書き方を確かめる
-      ansible.builtin.assert:
-        that: ikatodon_version is defined and ikatodon_version is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
-        fail_msg: '-e ikatodon_version=vX.Y.Z の形で指定する'
-
-    - name: サイトが正常に応答している
-      ansible.builtin.uri:
-        url: '{{ site_url }}{{ item }}'
-      loop:
-        - /health
-        - /api/v1/streaming/health
-
-    - name: ghcr の匿名トークンを取る
-      ansible.builtin.uri:
-        url: 'https://ghcr.io/token?scope=repository:koba-lab/{{ item }}:pull'
-        return_content: true
-      loop: [ikatodon, ikatodon-streaming]
-      register: ghcr_tokens
-      no_log: true
-
-    - name: 指定したタグのイメージが ghcr にある
-      ansible.builtin.uri:
-        url: 'https://ghcr.io/v2/koba-lab/{{ item.item }}/manifests/{{ ikatodon_version }}'
-        method: HEAD
-        headers:
-          Authorization: 'Bearer {{ item.json.token }}'
-          Accept: >-
-            application/vnd.oci.image.index.v1+json,
-            application/vnd.oci.image.manifest.v1+json,
-            application/vnd.docker.distribution.manifest.list.v2+json,
-            application/vnd.docker.distribution.manifest.v2+json
-      loop: '{{ ghcr_tokens.results }}'
-      loop_control:
-        label: '{{ item.item }}:{{ ikatodon_version }}'
-
-    - name: Cloudflare のコネクタを調べる
-      ansible.builtin.include_tasks: tasks/cloudflare_origin_ips.yml
-
-    - name: 2 台ともトンネルがつながっている
-      ansible.builtin.assert:
-        that: hostvars[item].ansible_host in cf_origin_ips
-        fail_msg: '{{ item }} のトンネルがつながっていない。片方だけの状態では始めない'
-        quiet: true
-      loop: "{{ groups['web'] }}"
+- name: デプロイ前の確認
+  ansible.builtin.import_playbook: check.yml
 
 # ---------------------------------------------------------------------------
 # 2. 準備（まだ入れ替えない）
@@ -87,19 +20,6 @@
   hosts: web
   gather_facts: false
   tasks:
-    - name: docker-compose.yml を読む
-      ansible.builtin.slurp:
-        src: '{{ live_dir }}/docker-compose.yml'
-      register: compose_file
-
-    - name: docker-compose.yml が指定したバージョンを指している
-      ansible.builtin.assert:
-        that:
-          - ("ghcr.io/koba-lab/ikatodon:" ~ ikatodon_version) in (compose_file.content | b64decode)
-          - ("ghcr.io/koba-lab/ikatodon-streaming:" ~ ikatodon_version) in (compose_file.content | b64decode)
-        fail_msg: 'ikatodon ブランチの docker-compose.yml が {{ ikatodon_version }} になっていない'
-        quiet: true
-
     - name: イメージを pull する
       community.docker.docker_compose_v2_pull:
         project_src: '{{ live_dir }}'

@@ -13,6 +13,11 @@ on:
         description: デプロイするタグ（例 v5.0.2）。ikatodon ブランチの docker-compose.yml と一致していること
         required: true
         type: string
+      dry_run:
+        description: 確認だけ（check.yml）。git pull と Python イメージの pull はするが、コンテナとトンネルには触らない
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -65,13 +70,20 @@ jobs:
       - name: Deploy
         env:
           VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
           DEPLOY_HOST_1: ${{ secrets.DEPLOY_HOST_1 }}
           DEPLOY_HOST_2: ${{ secrets.DEPLOY_HOST_2 }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
           ANSIBLE_FORCE_COLOR: 'true'
-        run: ansible-playbook deploy.yml -e "ikatodon_version=$VERSION"
+        run: |
+          playbook=deploy.yml
+          if [ "$DRY_RUN" = true ]; then
+            playbook=check.yml
+            echo "::notice::確認だけ（dry run）。コンテナとトンネルには触らない"
+          fi
+          ansible-playbook "$playbook" -e "ikatodon_version=$VERSION"
 
       - name: Remove SSH key
         if: always()
