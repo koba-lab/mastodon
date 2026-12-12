@@ -127,8 +127,8 @@ jobs:
           object=ikatodon-db-$(date -u +%Y%m%dT%H%M%SZ).dump.age
           echo "OBJECT=$object" >> "$GITHUB_ENV"
           echo "保存先: $BUCKET/$object"
-          # ディスクには書かない。どの段が失敗しても pipefail で失敗になる
-          docker run --rm --network host -e PGUSER -e PGDATABASE -e PGPASSWORD postgres:16 \
+          # ディスクには書かない（平文が Docker のログに残らないよう、pg_dump はログを取らない）。どの段が失敗しても pipefail で失敗になる
+          docker run --rm --log-driver none --network host -e PGUSER -e PGDATABASE -e PGPASSWORD postgres:16 \
             pg_dump -h 127.0.0.1 -p "$LOCAL_PORT" -Fc -v |
             age -r "$AGE_RECIPIENT" |
             docker run --rm -i -e RCLONE_CONFIG_R2_TYPE -e RCLONE_CONFIG_R2_PROVIDER -e RCLONE_CONFIG_R2_NO_CHECK_BUCKET \
