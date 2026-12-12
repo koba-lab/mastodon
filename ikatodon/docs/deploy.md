@@ -84,3 +84,45 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
 ```
 
 pre-migration・post-migration は毎回流す。未適用の migration が無ければ `db:migrate` は何もしないので、バージョンの差分で要否を判断しない（post-migration が失敗したあとに同じタグで再実行すると、差分は空でも未適用の migration が残っているため）。
+
+## セットアップ
+
+### 1. デプロイ用の鍵を作る（手元の PC）
+
+```bash
+ssh-keygen -t ed25519 -N '' -C ikatodon-deploy-gha -f ikatodon-deploy-gha
+```
+
+公開鍵 `ikatodon-deploy-gha.pub` を、2 台とも `mastodon` ユーザーの `~/.ssh/authorized_keys` に追加する。
+
+ホスト鍵は各サーバーで読み、`DEPLOY_KNOWN_HOSTS` に使う（`<IP>` は `DEPLOY_HOST_n` と同じグローバル IP）。
+
+```bash
+awk -v h='<IP>' '{print h, $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+### 2. Cloudflare の API トークンを作る
+
+Cloudflare のダッシュボードで、権限が **Account → Cloudflare Tunnel → Read** だけのトークンを作る。デプロイ中にコネクタの状態を読むためだけに使う。
+
+### 3. Environment と secrets を作る（ブラウザ）
+
+**Settings → Environments → New environment** で `production` を作る。
+
+- **Required reviewers**: `koba-lab`
+- **Deployment branches and tags**: Selected branches and tags → `ikatodon`
+
+**Environment secrets** に登録する。
+
+| 名前                              | 値                                              |
+| --------------------------------- | ----------------------------------------------- |
+| `DEPLOY_SSH_KEY`                  | 秘密鍵 `ikatodon-deploy-gha` の中身             |
+| `DEPLOY_KNOWN_HOSTS`              | 手順 1 の `awk` の出力を 2 台分、2 行にしたもの |
+| `DEPLOY_HOST_1` / `DEPLOY_HOST_2` | 各サーバーのグローバル IP                       |
+| `CLOUDFLARE_API_TOKEN`            | 手順 2 のトークン                               |
+| `CLOUDFLARE_ACCOUNT_ID`           | Cloudflare のアカウント ID                      |
+| `CLOUDFLARE_TUNNEL_ID`            | トンネル `ikatodon-web` の ID                   |
+
+### 4. 実行する（ブラウザ）
+
+**Actions → Deploy → Run workflow**（ブランチは `ikatodon`）でタグを入れ、**Review deployments** で承認する。

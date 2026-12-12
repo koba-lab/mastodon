@@ -1,0 +1,33 @@
+# Web サーバー 2 台。IP はパブリックリポジトリに書かず、ワークフローが Environment の secrets から
+# 環境変数で渡す。ログに出るのは node1 / node2 という名前だけ。
+#
+# DEPLOY_HOST_n はグローバル IP にする。Cloudflare のコネクタの origin_ip と照合して、
+# どのノードのトンネルが生きているかを判断するため。
+all:
+  vars:
+    # Cloudflare API（読み取り専用のトークン）。トンネルのコネクタの状態を見るためだけに使う
+    cf_api_token: "{{ lookup('ansible.builtin.env', 'CLOUDFLARE_API_TOKEN') }}"
+    cf_account_id: "{{ lookup('ansible.builtin.env', 'CLOUDFLARE_ACCOUNT_ID') }}"
+    cf_tunnel_id: "{{ lookup('ansible.builtin.env', 'CLOUDFLARE_TUNNEL_ID') }}"
+    site_url: https://ika.queloud.net
+  children:
+    web:
+      hosts:
+        node1:
+          ansible_host: "{{ lookup('ansible.builtin.env', 'DEPLOY_HOST_1') }}"
+        node2:
+          ansible_host: "{{ lookup('ansible.builtin.env', 'DEPLOY_HOST_2') }}"
+      vars:
+        ansible_user: mastodon
+        deploy_home: /home/mastodon
+        live_dir: '{{ deploy_home }}/live'
+        tunnel_dir: '{{ deploy_home }}/ikatodon-web'
+        # Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えない。
+        # deploy.yml の最初の play で、ここに Python 3.12 を置く
+        deploy_python_dir: '{{ deploy_home }}/.ikatodon/python'
+        ansible_python_interpreter: '{{ deploy_python_dir }}/bin/python3'
+    local:
+      hosts:
+        localhost:
+          ansible_connection: local
+          ansible_python_interpreter: '{{ ansible_playbook_python }}'

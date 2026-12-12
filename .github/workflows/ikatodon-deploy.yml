@@ -1,0 +1,78 @@
+name: Deploy
+
+# 本番デプロイ。ikatodon/ansible/deploy.yml を実行し、Web サーバーを 1 台ずつ入れ替える。
+# 方式と前提は ikatodon/docs/deploy.md を参照。
+#
+# このリポジトリはパブリックで、Actions のログは誰でも読める。ホスト名・IP・トークンは
+# Environment の secrets に入れて自動マスクさせる。artifact は上げない。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: デプロイするタグ（例 v5.0.2）。ikatodon ブランチの docker-compose.yml と一致していること
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ikatodon-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # 承認付きの Environment（ikatodon ブランチ限定）。承認されるまで secrets はジョブに渡らない
+    environment: production
+    defaults:
+      run:
+        working-directory: ikatodon/ansible
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: ikatodon/ansible
+
+      - name: Check the version input
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version は vX.Y.Z の形で指定する"
+            exit 1
+          fi
+
+      - name: Install Ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install --quiet -r requirements.txt
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+
+      - name: Set up SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Deploy
+        env:
+          VERSION: ${{ inputs.version }}
+          DEPLOY_HOST_1: ${{ secrets.DEPLOY_HOST_1 }}
+          DEPLOY_HOST_2: ${{ secrets.DEPLOY_HOST_2 }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
+          ANSIBLE_FORCE_COLOR: 'true'
+        run: ansible-playbook deploy.yml -e "ikatodon_version=$VERSION"
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519

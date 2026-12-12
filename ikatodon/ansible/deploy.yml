@@ -1,0 +1,246 @@
+# 本番デプロイ。Web サーバーを 1 台ずつ入れ替える（ikatodon/docs/deploy.md）。
+#
+#   ansible-playbook deploy.yml -e ikatodon_version=v5.0.2
+#
+# GitHub Actions の「Deploy」ワークフローから実行する。手で実行する場合も、環境変数
+# DEPLOY_HOST_1 / DEPLOY_HOST_2 / CLOUDFLARE_* を同じように渡す。
+#
+# どこかで失敗したら、その時点で止まる。入れ替え中のノードで失敗した場合は、そのノードの
+# トンネルを止めたままにする（もう片方のノードが配信を続けるので 502 にならない）。
+
+# ---------------------------------------------------------------------------
+# 0. Ansible 用の Python を用意する
+#
+# Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えないため、python-build-standalone の
+# Python 3.12 を {{ deploy_python_dir }} に置く。OS の Python や apt には触らない。
+# まだ Python が無いので、Python 不要の raw（SSH でコマンドを流すだけ）で実行する。
+# ---------------------------------------------------------------------------
+- name: Ansible 用の Python を用意する
+  hosts: web
+  gather_facts: false
+  vars:
+    # https://github.com/astral-sh/python-build-standalone/releases
+    python_release: '20261026'
+    python_minor: '3.12'
+  tasks:
+    - name: Python が無ければ入れる
+      ansible.builtin.raw: |
+        set -eu
+        dest='{{ deploy_python_dir }}'
+        if [ -x "$dest/bin/python3" ]; then echo present; exit 0; fi
+
+        base='https://github.com/astral-sh/python-build-standalone/releases/download/{{ python_release }}'
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+
+        # 同じリリースの SHA256SUMS で検証する
+        curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
+        pattern=' cpython-{{ python_minor | regex_escape }}\.[0-9]+\+{{ python_release }}'
+        pattern="$pattern"'-x86_64-unknown-linux-gnu-install_only\.tar\.gz$'
+        line="$(grep -E "$pattern" "$tmp/SHA256SUMS")"
+        file="${line##* }"
+        curl -fsSL -o "$tmp/$file" "$base/$(printf '%s' "$file" | sed 's/+/%2B/')"
+        (cd "$tmp" && printf '%s\n' "$line" | sha256sum -c -)
+
+        mkdir -p "$tmp/python" "$(dirname "$dest")"
+        tar -xzf "$tmp/$file" -C "$tmp/python" --strip-components=1
+        mv "$tmp/python" "$dest"
+        "$dest/bin/python3" --version
+      register: python_bootstrap
+      changed_when: "'present' not in python_bootstrap.stdout"
+
+# ---------------------------------------------------------------------------
+# 1. 始める前の確認（何も変更しない）
+# ---------------------------------------------------------------------------
+- name: 始める前の確認
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: バージョンの書き方を確かめる
+      ansible.builtin.assert:
+        that: ikatodon_version is defined and ikatodon_version is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+        fail_msg: '-e ikatodon_version=vX.Y.Z の形で指定する'
+
+    - name: サイトが正常に応答している
+      ansible.builtin.uri:
+        url: '{{ site_url }}{{ item }}'
+      loop:
+        - /health
+        - /api/v1/streaming/health
+
+    - name: ghcr の匿名トークンを取る
+      ansible.builtin.uri:
+        url: 'https://ghcr.io/token?scope=repository:koba-lab/{{ item }}:pull'
+        return_content: true
+      loop: [ikatodon, ikatodon-streaming]
+      register: ghcr_tokens
+      no_log: true
+
+    - name: 指定したタグのイメージが ghcr にある
+      ansible.builtin.uri:
+        url: 'https://ghcr.io/v2/koba-lab/{{ item.item }}/manifests/{{ ikatodon_version }}'
+        method: HEAD
+        headers:
+          Authorization: 'Bearer {{ item.json.token }}'
+          Accept: >-
+            application/vnd.oci.image.index.v1+json,
+            application/vnd.oci.image.manifest.v1+json,
+            application/vnd.docker.distribution.manifest.list.v2+json,
+            application/vnd.docker.distribution.manifest.v2+json
+      loop: '{{ ghcr_tokens.results }}'
+      loop_control:
+        label: '{{ item.item }}:{{ ikatodon_version }}'
+
+    - name: Cloudflare のコネクタを調べる
+      ansible.builtin.include_tasks: tasks/cloudflare_origin_ips.yml
+
+    - name: 2 台ともトンネルがつながっている
+      ansible.builtin.assert:
+        that: hostvars[item].ansible_host in cf_origin_ips
+        fail_msg: '{{ item }} のトンネルがつながっていない。片方だけの状態では始めない'
+        quiet: true
+      loop: "{{ groups['web'] }}"
+
+# ---------------------------------------------------------------------------
+# 2. 準備（まだ入れ替えない）
+# ---------------------------------------------------------------------------
+- name: 新しいバージョンを取ってくる
+  hosts: web
+  gather_facts: false
+  tasks:
+    - name: ikatodon ブランチを pull する
+      ansible.builtin.command:
+        argv: [git, -C, '{{ live_dir }}', pull, --ff-only, origin, ikatodon]
+      register: git_pull
+      changed_when: "'Already up to date' not in git_pull.stdout"
+
+    - name: docker-compose.yml を読む
+      ansible.builtin.slurp:
+        src: '{{ live_dir }}/docker-compose.yml'
+      register: compose_file
+
+    - name: docker-compose.yml が指定したバージョンを指している
+      ansible.builtin.assert:
+        that:
+          - ("ghcr.io/koba-lab/ikatodon:" ~ ikatodon_version) in (compose_file.content | b64decode)
+          - ("ghcr.io/koba-lab/ikatodon-streaming:" ~ ikatodon_version) in (compose_file.content | b64decode)
+        fail_msg: 'ikatodon ブランチの docker-compose.yml が {{ ikatodon_version }} になっていない'
+        quiet: true
+
+    - name: イメージを pull する
+      community.docker.docker_compose_v2_pull:
+        project_src: '{{ live_dir }}'
+
+# ---------------------------------------------------------------------------
+# 3. pre-deployment migration（1 台で 1 回）
+#
+# run_once は serial のバッチごとに効くので、入れ替えの play とは別の play にしている。
+# 未適用の migration が無ければ何もしない。
+# ---------------------------------------------------------------------------
+- name: pre-deployment migration
+  hosts: web[0]
+  gather_facts: false
+  tasks:
+    - name: db:migrate（SKIP_POST_DEPLOYMENT_MIGRATIONS=true）
+      community.docker.docker_compose_v2_run:
+        project_src: '{{ live_dir }}'
+        service: web
+        argv: [bundle, exec, rails, db:migrate]
+        env:
+          SKIP_POST_DEPLOYMENT_MIGRATIONS: 'true'
+        cleanup: true
+        no_deps: true
+        tty: false
+        interactive: false
+
+# ---------------------------------------------------------------------------
+# 4. 1 台ずつ入れ替える
+# ---------------------------------------------------------------------------
+- name: 1 台ずつ入れ替える
+  hosts: web
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Cloudflare のコネクタを調べる
+      ansible.builtin.include_tasks: tasks/cloudflare_origin_ips.yml
+
+    - name: もう片方のトンネルが生きている
+      ansible.builtin.assert:
+        that: (groups['web'] | difference([inventory_hostname]) | map('extract', hostvars, 'ansible_host') | list) is subset(cf_origin_ips)
+        fail_msg: 'もう片方のノードのトンネルがつながっていない。止めると全断するので進めない'
+        quiet: true
+
+    - name: トンネルを止める（このノードへの振り分けを外す）
+      community.docker.docker_compose_v2:
+        project_src: '{{ tunnel_dir }}'
+        services: [tunnel]
+        state: stopped
+        timeout: 45
+
+    - name: 新しいイメージで起動し、healthy になるまで待つ
+      community.docker.docker_compose_v2:
+        project_src: '{{ live_dir }}'
+        state: present
+        pull: never
+        wait: true
+        wait_timeout: 300
+
+    - name: web と streaming が応答する
+      ansible.builtin.uri:
+        url: '{{ item }}'
+      loop:
+        - http://127.0.0.1:3000/health
+        - http://127.0.0.1:4000/api/v1/streaming/health
+
+    - name: トンネルを起動する（振り分けに戻す）
+      community.docker.docker_compose_v2:
+        project_src: '{{ tunnel_dir }}'
+        services: [tunnel]
+        state: present
+        pull: never
+
+    - name: このノードのコネクタが Cloudflare に戻るまで待つ
+      ansible.builtin.include_tasks: tasks/cloudflare_origin_ips.yml
+      vars:
+        cf_wait_for_ip: '{{ ansible_host }}'
+
+# ---------------------------------------------------------------------------
+# 5. post-deployment migration（全台の入れ替え後に 1 回）
+# ---------------------------------------------------------------------------
+- name: post-deployment migration
+  hosts: web[0]
+  gather_facts: false
+  tasks:
+    - name: db:migrate
+      community.docker.docker_compose_v2_run:
+        project_src: '{{ live_dir }}'
+        service: web
+        argv: [bundle, exec, rails, db:migrate]
+        cleanup: true
+        no_deps: true
+        tty: false
+        interactive: false
+
+# ---------------------------------------------------------------------------
+# 6. 最終確認
+# ---------------------------------------------------------------------------
+- name: 最終確認
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: サイトが正常に応答している
+      ansible.builtin.uri:
+        url: '{{ site_url }}{{ item }}'
+      loop:
+        - /health
+        - /api/v1/streaming/health
+
+    - name: Cloudflare のコネクタを調べる
+      ansible.builtin.include_tasks: tasks/cloudflare_origin_ips.yml
+
+    - name: 2 台ともトンネルがつながっている
+      ansible.builtin.assert:
+        that: hostvars[item].ansible_host in cf_origin_ips
+        quiet: true
+      loop: "{{ groups['web'] }}"
