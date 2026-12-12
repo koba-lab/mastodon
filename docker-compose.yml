@@ -63,8 +63,7 @@ services:
     image: &ikatodon-image ghcr.io/koba-lab/ikatodon:v5.0.1.1
     restart: always
     env_file: .env.production
-    # about ページと /api/v2/instance の source_url を、このフォークの今のタグに向ける。
-    # SOURCE_TAG はイメージのタグと同じにする（デプロイのワークフローが一致を確かめる）
+    # AGPL に沿って、公開するソースコードをこのフォークの同じタグに向ける
     environment:
       GITHUB_REPOSITORY: koba-lab/mastodon
       SOURCE_TAG: v5.0.1.1
