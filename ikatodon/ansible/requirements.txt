@@ -1,0 +1,3 @@
+# GitHub Actions の runner に入れる Ansible。community.docker を同梱した ansible パッケージを使い、
+# Galaxy からの取得を不要にしている。
+ansible==15.1.0

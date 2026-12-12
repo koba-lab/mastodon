@@ -1,0 +1,34 @@
+# Web サーバーの IP はここにも secrets にも書かない。deploy.yml の最初で、Cloudflare のトンネル
+# ikatodon-web につながっているコネクタの origin_ip から見つけ、node1 / node2 として web グループに
+# 加える（IP の小さい順）。ログに出るのは node1 / node2 という名前だけ。
+all:
+  vars:
+    # Cloudflare API（Cloudflare One Connector: cloudflared の Read だけのトークン）。アカウント ID とトンネル ID は
+    # このトークンとトンネル名から API で引く
+    cf_api_token: "{{ lookup('ansible.builtin.env', 'DEPLOY_CLOUDFLARE_TOKEN') }}"
+    cf_tunnel_name: ikatodon-web
+    cf_account_id: "{{ hostvars['localhost'].cf_found_account_id }}"
+    cf_tunnel_id: "{{ hostvars['localhost'].cf_found_tunnel_id }}"
+    site_url: https://ika.queloud.net
+    # docker-compose.yml の検証用。compose_text（ファイルの中身）を渡して使う
+    expected_images:
+      - 'ghcr.io/koba-lab/ikatodon:{{ ikatodon_version }}'
+      - 'ghcr.io/koba-lab/ikatodon-streaming:{{ ikatodon_version }}'
+    ikatodon_images: >-
+      {{ (compose_text | from_yaml).services.values() | selectattr('image', 'defined')
+         | map(attribute='image') | select('match', 'ghcr\.io/koba-lab/ikatodon') | list }}
+  children:
+    web:
+      vars:
+        ansible_user: mastodon
+        deploy_home: /home/mastodon
+        live_dir: '{{ deploy_home }}/live'
+        tunnel_dir: '{{ deploy_home }}/ikatodon-web'
+        # Ansible のモジュールはコンテナの中の Python で実行する（python-in-docker を参照）。
+        # ラッパーはこのリポジトリと一緒に ~/live に届くので、ホストに別のファイルは置かない
+        ansible_python_interpreter: '{{ live_dir }}/ikatodon/ansible/python-in-docker'
+    local:
+      hosts:
+        localhost:
+          ansible_connection: local
+          ansible_python_interpreter: '{{ ansible_playbook_python }}'
