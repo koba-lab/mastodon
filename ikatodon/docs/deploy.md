@@ -6,15 +6,12 @@
 
 ## 決定（2026-12-12）
 
-**GitHub Actions から Ansible を実行し、Web サーバーを 1 台ずつ入れ替える（下の案 A）。**
+**GitHub Actions から SSH で Web サーバーを操作し、1 台ずつ入れ替える（下の案 A）。手順はワークフロー（`.github/workflows/ikatodon-deploy.yml`）の step に直接書く。**
 
 ```
-GitHub Actions …… 起動・承認・secrets の保管だけ
-   │ ansible-playbook
-   ▼
-Ansible（ikatodon/ansible/）
-   ├ デプロイ（1 台ずつ入れ替え）
-   └ 構成管理（compose override、ufw、.env の秘密でない部分など）
+GitHub Actions（ikatodon-deploy.yml）
+   ├ 起動・承認・secrets の保管
+   └ 手順（step ごとに状態が見える）
    │ SSH
    ▼
 node1 → node2（1 台ずつ）
@@ -22,27 +19,27 @@ node1 → node2（1 台ずつ）
 
 ### 比べた案
 
-| 案                                                                        | 判断               | 理由                                                                                                                                                      |
-| ------------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A. 押し込む**: Actions から SSH で各ノードを操作する（Ansible）         | **採用**           | 手順がすべて Ansible の標準モジュールで書け、自前のスクリプトを保守せずに済む。ロードマップの構成管理（`infrastructure.md` 付録の段階 2）と同じ道具で揃う |
-| **B. 常駐させる**: 各ノードにデプロイツールを常駐させる（Komodo など）    | **却下**           | 管理しないといけないツールが増え、Ansible を超えるメリットが見られない                                                                                    |
-| **C. 入れ替える**: 新しい VPS を作ってトンネルに参加させ、古い VPS を消す | **最善だが見送り** | やることが多いため今回は見送る。将来の移行先の候補として残す                                                                                              |
+| 案                                                                        | 判断               | 理由                                                                                     |
+| ------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------- |
+| **A. 押し込む**: Actions から SSH で各ノードを操作する                    | **採用**           | 手順はほぼ `docker compose` と `curl` で、ワークフローの step に書ける。ツールが増えない |
+| **B. 常駐させる**: 各ノードにデプロイツールを常駐させる（Komodo など）    | **却下**           | 管理しないといけないツールが増え、A を超えるメリットが見られない                         |
+| **C. 入れ替える**: 新しい VPS を作ってトンネルに参加させ、古い VPS を消す | **最善だが見送り** | やることが多いため今回は見送る。将来の移行先の候補として残す                             |
 
 ### A にした理由
 
-Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替えの「切り替え」がトンネルのコンテナを止める・起動するだけになった。草案で「Ansible をデプロイに使うと切り替えもロールバックも自作になる」として見送った理由が無くなった。
+Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替えの「切り替え」がトンネルのコンテナを止める・起動するだけになった。手順はどれも SSH 越しの `docker compose` で済む。
 
-| 手順                                | Ansible での書き方                                        |
-| ----------------------------------- | --------------------------------------------------------- |
-| 1 台ずつ、失敗したら次へ進まない    | `serial: 1` と `max_fail_percentage: 0`                   |
-| トンネルの停止・起動                | `community.docker.docker_compose_v2`（stopped / present） |
-| `up -d` して healthy になるまで待つ | `community.docker.docker_compose_v2` の `wait: true`      |
-| `/health`、Cloudflare のコネクタ数  | `ansible.builtin.uri`                                     |
-| migration を 1 回だけ流す           | 1 台だけを対象にした別の play に分ける（下の注意）        |
+| 手順                                | 書き方                                             |
+| ----------------------------------- | -------------------------------------------------- |
+| 1 台ずつ、失敗したら次へ進まない    | ノードのループと `set -euo pipefail`               |
+| トンネルの停止・起動                | `docker compose stop tunnel` / `up -d tunnel`      |
+| `up -d` して healthy になるまで待つ | `docker compose up -d --wait`                      |
+| `/health`、Cloudflare のコネクタ    | `curl`（コネクタは `jq` で絞る）                   |
+| migration を 1 回だけ流す           | 入れ替えの前後に、1 台だけに対して別の step で流す |
 
-`run_once: true` は play 全体ではなく `serial` のバッチごとに 1 回効く。入れ替えの play（`serial: 1`）に migration を置くとノードごとに流れ、post-migration が全台の入れ替え前に走り得る。pre-migration・入れ替え・post-migration は別々の play にし、migration の play は 1 台だけを対象にする。
+最初は Ansible で書いた（PR 919）が、同じ日にワークフローの step へ書き直した。Ansible を使っても中身は SSH でコマンドを順に流すだけで、そのためにモジュール用の Python（ホストに入れずコンテナで動かすラッパー）や venv を抱える利点が小さかったため。SSH を使わずエージェント経由で操作する方式（AWS CodeDeploy のようなもの）ならツールを入れる意味があるが、SSH で操作するならワークフローで足りる。
 
-自前のシェルスクリプトを SSH の強制コマンド（`authorized_keys` の `command=`）にする案も検討したが、保守するスクリプトが増えるため採らない。その代わり、デプロイ用の鍵は任意のコマンドを実行できるので、承認付きの Environment（`ikatodon` ブランチに限定）で secrets を守る。
+手順はワークフローの `run:` に直接書き、別のシェルスクリプトのファイルは作らない。自前のシェルスクリプトを SSH の強制コマンド（`authorized_keys` の `command=`）にする案も採らない。その代わり、デプロイ用の鍵は任意のコマンドを実行できるので、承認付きの Environment（`ikatodon` ブランチに限定）で secrets を守る。
 
 ### B を却下した理由
 
@@ -59,22 +56,22 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
 - 新しいサーバーへ `.env.production` を渡す方法
 - DB / Redis の接続許可（プライベート IP が変わる場合）
 - サーバーの作成からイメージの pull まで数分かかる。その間は古いサーバーが配信を続ける
-- Terraform で作る（ConoHa VPS は OpenStack の API で操作できる）。A で書いた Ansible はサーバーの初期設定に流用する
+- Terraform で作る（ConoHa VPS は OpenStack の API で操作できる）。サーバーの初期設定（Docker、compose ファイル、`.env.production`）の配り方も決める
 
 ## 共通の方針
 
-- Ansible のモジュールを動かす Python もホストに入れず、コンテナで動かす（`ikatodon/ansible/python-in-docker`）。言語のランタイムはホストに入れない方針で、Ruby や Node.js もホストには無い。ホストに置くものは増やさず、ラッパーはリポジトリと一緒に `~/live` に届く
+- ホストに置くものは増やさない。デプロイのためにホストへ入れるもの（エージェント、Python など）は無く、SSH で `git`・`docker compose`・`curl` を使うだけ
 - GitHub-hosted runner から Web サーバーへ直接 SSH する。Web サーバーは SSH（22）だけを受け付けている
   - Tunnel 経由の SSH は使わない。デプロイ中はそのノードのトンネルを止めるので切れるうえ、2 台が同じトンネルにつながっているため、1 つのホスト名で特定のノードを狙えない
   - セルフホストランナーは使わない（パブリックリポジトリのため。`infrastructure.md` 5 節）
 - 鍵などの secrets は承認付きの Environment `production` に置く。承認されるまでジョブに渡らない
 - Web サーバーの IP は secrets に持たない。Cloudflare のトンネル `ikatodon-web` につながっているコネクタの origin_ip から毎回見つける（2 台そろっていなければ始めない）。同じ情報を 2 か所で管理しないため
-  - cloudflared は IPv6 で Cloudflare につなぐので origin_ip は IPv6 になるが、GitHub Actions の runner は IPv6 を使えない。ConoHa VPS の IPv6 は末尾 4 つに IPv4 を書いた形なので、そこから IPv4 に戻して SSH する（`ikatodon/ansible/origin-ipv4`）。ConoHa の付け方に頼った暫定の方法で、C にしたら見直す
+  - cloudflared は IPv6 で Cloudflare につなぐので origin_ip は IPv6 になるが、GitHub Actions の runner は IPv6 を使えない。ConoHa VPS の IPv6 は末尾 4 つに IPv4 を書いた形なので、そこから IPv4 に戻して SSH する。ConoHa の付け方に頼った暫定の方法で、C にしたら見直す
 - 接続先はホスト鍵で固定する。`known_hosts` には IP を書かず鍵だけを登録するので、鍵が違うホストには SSH がつながらない
-- Actions のログは誰でも読める。IP を扱うタスクは `no_log` にし、ログにはノード番号だけを出す。artifact は上げない
+- Actions のログは誰でも読める。見つけた IP（元の IP と IPv4 の両方）は使う前に `::add-mask::` で伏せ、ログにはノード番号だけを出す。artifact は上げない
 - 1 台の入れ替えに失敗したら、そのノードはトンネルを外したまま止める。もう片方が配信を続けるので 502 にならない。自動ロールバックは最初は行わない
 
-## デプロイの流れ（予定）
+## デプロイの流れ
 
 ```
 ① 承認
@@ -128,17 +125,16 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
 
 **Actions → Deploy → Run workflow**（ブランチは `ikatodon`）で実行し、**Review deployments** で承認する。デプロイするバージョンは入力せず、`ikatodon` ブランチの `docker-compose.yml` のタグを使う（web・streaming・sidekiq のタグがそろっていなければ止まる）。承認の前に、実行画面の `version` ジョブにデプロイするバージョンが出るので、それを確かめてから承認する。
 
-`dry_run` は既定でオンになっている。オンのときは `deploy.yml` を `--check` で最後まで通す。
+`dry_run` は既定でオンになっている。オンのときも同じ step を最後まで通す。
 
-| 実際にやる                                                                                       | やらない                              | 予測だけ                                                               |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------- | ---------------------------------------------------------------------- |
-| SSH、Cloudflare・health・ghcr の確認、Python イメージの pull、ホストのソースが pull できる状態か | `git pull`、`compose pull`、migration | トンネルの停止・起動、コンテナの入れ替え（`docker compose --dry-run`） |
+| 実際にやる                                                                     | やらない                              | 予測だけ                                                               |
+| ------------------------------------------------------------------------------ | ------------------------------------- | ---------------------------------------------------------------------- |
+| SSH、Cloudflare・health・ghcr の確認、ホストのソースが pull できる状態かの確認 | `git pull`、`compose pull`、migration | トンネルの停止・起動、コンテナの入れ替え（`docker compose --dry-run`） |
 
-ホストのソースとコンテナには触らない。dry run は `git pull` しないので、Python のラッパーは前回のデプロイで届いたものを使う。入れ替えるときは `dry_run` を外す。
+ホストのソースとコンテナには触らない。入れ替えるときは `dry_run` を外す。
 
 初めて使うときは、次の順に試す。
 
-0. 2 台とも手で `git -C ~/live pull origin ikatodon` する（ラッパー `python-in-docker` をホストに届けるため。初回だけ）
 1. `dry_run` オンで実行する（`ikatodon` ブランチが今の本番のバージョンを指している状態で）
 2. `dry_run` オフで、同じ状態のまま実行する。イメージが同じなのでコンテナは入れ替わらず、トンネルを 1 台ずつ止めて戻す流れだけが通る
 3. 新しいバージョンで本番のデプロイ
