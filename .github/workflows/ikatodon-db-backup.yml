@@ -1,0 +1,167 @@
+name: DB backup
+
+# DB のバックアップ（手動実行）。方式とセットアップは ikatodon/docs/backup.md
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# デプロイの migration とダンプを同時に動かさない
+concurrency:
+  group: ikatodon-deploy
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    # フォークでは動かさない
+    if: github.repository == 'koba-lab/mastodon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: production
+    env:
+      BUCKET: ikatodon-db-backup
+      TUNNEL_NAME: ikatodon-web
+      LOCAL_PORT: '15432'
+      DEPLOY_CLOUDFLARE_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_TOKEN }}
+      AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    steps:
+      - name: Set up SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          if ! [[ $AGE_RECIPIENT =~ ^age1[0-9a-z]+$ ]]; then
+            echo "::error::Environment の変数 BACKUP_AGE_RECIPIENT（age の公開鍵）が無い"
+            exit 1
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<'EOF'
+          Host *
+            BatchMode yes
+            StrictHostKeyChecking yes
+            ConnectTimeout 15
+            ServerAliveInterval 30
+            ServerAliveCountMax 4
+          EOF
+
+      # Web サーバーはデプロイと同じく、トンネルのコネクタから見つける
+      - name: Find a web server
+        run: |
+          cf() { curl -fsS -H "Authorization: Bearer $DEPLOY_CLOUDFLARE_TOKEN" "https://api.cloudflare.com/client/v4/$1"; }
+          account=$(cf accounts | jq -er 'if (.result | length) == 1 then .result[0].id else error("アカウントが 1 つではない") end')
+          echo "::add-mask::$account"
+          tunnel=$(cf "accounts/$account/cfd_tunnel?name=$TUNNEL_NAME&is_deleted=false" |
+            jq -er 'if (.result | length) == 1 then .result[0].id else error("トンネルが 1 つではない") end')
+          echo "::add-mask::$tunnel"
+          mapfile -t origins < <(cf "accounts/$account/cfd_tunnel/$tunnel/connections" |
+            jq -er '[.result[].conns[] | select(.is_pending_reconnect == false) | .origin_ip] | unique | .[]')
+          for ip in "${origins[@]}"; do echo "::add-mask::$ip"; done
+          if [ "${#origins[@]}" -eq 0 ]; then
+            echo "::error::トンネルにつながっている Web サーバーが無い"
+            exit 1
+          fi
+
+          # ConoHa VPS の IPv6 は末尾 4 つに IPv4 を書いた形。runner は IPv6 を使えないので IPv4 に戻す
+          ip=$(printf '%s\n' "${origins[0]}" | python3 -c '
+          import ipaddress, sys
+          ip = ipaddress.ip_address(sys.stdin.read().strip())
+          if ip.version == 6:
+              octets = [g.lstrip("0") or "0" for g in ip.exploded.split(":")[-4:]]
+              if not all(o.isdigit() and int(o) <= 255 for o in octets):
+                  sys.exit("origin_ip から IPv4 を求められない")
+              ip = ".".join(octets)
+          print(ip)
+          ')
+          echo "::add-mask::$ip"
+          echo "WEB=$ip" >> "$GITHUB_ENV"
+          echo "R2_ENDPOINT=https://$account.r2.cloudflarestorage.com" >> "$GITHUB_ENV"
+
+      # 動いている web コンテナと同じ接続先・認証情報を使う
+      - name: Read the database settings
+        run: |
+          settings=$(ssh "mastodon@$WEB" 'cd ~/live && docker compose exec -T web env' </dev/null |
+            sed -n -E 's/^(DB_HOST|DB_PORT|DB_USER|DB_NAME|DB_PASS)=/\1 /p')
+          get() { awk -v k="$1" '$1 == k { sub(/^[^ ]+ /, ""); print; exit }' <<< "$settings"; }
+          host=$(get DB_HOST) port=$(get DB_PORT) user=$(get DB_USER) name=$(get DB_NAME) pass=$(get DB_PASS)
+          for v in "$host" "$pass"; do [ -n "$v" ] && echo "::add-mask::$v"; done
+          if [ -z "$host" ] || [ -z "$user" ] || [ -z "$name" ]; then
+            echo "::error::web コンテナの DB_HOST / DB_USER / DB_NAME が読めない"
+            exit 1
+          fi
+          {
+            echo "DB_HOST=$host"
+            echo "DB_PORT=${port:-5432}"
+            echo "PGUSER=$user"
+            echo "PGDATABASE=$name"
+            echo "PGPASSWORD=$pass"
+          } >> "$GITHUB_ENV"
+
+      # Web サーバーを踏み台に、DB への接続を runner の 127.0.0.1 に転送する
+      - name: Open a tunnel to the database
+        run: |
+          ssh -f -N -o ExitOnForwardFailure=yes \
+            -L "127.0.0.1:$LOCAL_PORT:$DB_HOST:$DB_PORT" "mastodon@$WEB"
+          echo "転送を開いた"
+
+      - name: Install age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age > /dev/null
+          age --version
+
+      - name: Dump and upload
+        env:
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_NO_CHECK_BUCKET: 'true'
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+        run: |
+          object=ikatodon-db-$(date -u +%Y%m%dT%H%M%SZ).dump.age
+          echo "OBJECT=$object" >> "$GITHUB_ENV"
+          echo "保存先: $BUCKET/$object"
+          # ディスクには書かない（平文が Docker のログに残らないよう、pg_dump はログを取らない）。どの段が失敗しても pipefail で失敗になる
+          docker run --rm --log-driver none --network host -e PGUSER -e PGDATABASE -e PGPASSWORD postgres:16 \
+            pg_dump -h 127.0.0.1 -p "$LOCAL_PORT" -Fc -v |
+            age -r "$AGE_RECIPIENT" |
+            docker run --rm -i -e RCLONE_CONFIG_R2_TYPE -e RCLONE_CONFIG_R2_PROVIDER -e RCLONE_CONFIG_R2_NO_CHECK_BUCKET \
+              -e RCLONE_CONFIG_R2_ACCESS_KEY_ID -e RCLONE_CONFIG_R2_SECRET_ACCESS_KEY -e "RCLONE_CONFIG_R2_ENDPOINT=$R2_ENDPOINT" \
+              rclone/rclone:1.76.1 rcat --s3-chunk-size 32M --stats 30s --stats-log-level NOTICE --stats-one-line "r2:$BUCKET/$object"
+          echo "ダンプにかかった時間: $((SECONDS / 60)) 分 $((SECONDS % 60)) 秒"
+
+      # 成功したダンプの目印
+      - name: Mark as complete
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 で使えないチェックサムを付けない
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          size=$(aws s3api head-object --endpoint-url "$R2_ENDPOINT" --bucket "$BUCKET" --key "$OBJECT" --query ContentLength --output text)
+          if [ "$size" -le 0 ]; then
+            echo "::error::$OBJECT が空"
+            exit 1
+          fi
+          jq -n --arg object "$OBJECT" --argjson size "$size" --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{object: $object, size: $size, run: $run}' > "$RUNNER_TEMP/ok.json"
+          aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$BUCKET" --key "$OBJECT.ok" \
+            --body "$RUNNER_TEMP/ok.json" --content-type application/json > /dev/null
+          human=$(numfmt --to=iec-i --suffix=B "$size")
+          echo "完了: $BUCKET/$OBJECT（$human）"
+          echo "### バックアップ: \`$OBJECT\`（$human）" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up
+        if: always()
+        run: |
+          pkill -f "ssh -f -N -o ExitOnForwardFailure=yes" || true
+          rm -f ~/.ssh/id_ed25519
