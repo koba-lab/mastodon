@@ -511,7 +511,7 @@ GitHub Actions によるデプロイ自動化（`releases/` + `current` 方式�
 - `restore.sh` が対話式で、緊急時に自動実行できない（既知の問題 #5）。
 - `.env.production` は Google Drive に保管済み（既知の問題 #11 は誤認だったため取り下げ）。
 
-毎日のフルダンプは GitHub Actions から取って Cloudflare R2 に置く（2026-12-12 決定）。方式と
+任意のタイミングのフルダンプは GitHub Actions から取って Cloudflare R2 に置く（2026-12-12 決定）。方式と
 セットアップは [`backup.md`](backup.md) を参照してください。
 
 PITR（WAL アーカイブ + ベースバックアップ）の方向性と、鍵ごとの喪失影響・保管方針の検討中の

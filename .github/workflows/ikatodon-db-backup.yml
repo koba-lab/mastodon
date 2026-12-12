@@ -1,11 +1,8 @@
 name: DB backup
 
-# DB の毎日のバックアップ。方式とセットアップは ikatodon/docs/backup.md
+# DB のバックアップ（手動実行）。方式とセットアップは ikatodon/docs/backup.md
 
 on:
-  schedule:
-    # 毎日 04:30 JST
-    - cron: '30 19 * * *'
   workflow_dispatch:
 
 permissions: {}
