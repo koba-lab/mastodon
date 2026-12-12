@@ -11,7 +11,7 @@ name: DB backup
 on:
   schedule:
     # 毎日 04:30 JST（19:30 UTC）。GitHub の schedule は混んでいると数十分遅れることがある
-    - cron: "30 19 * * *"
+    - cron: '30 19 * * *'
   workflow_dispatch:
 
 permissions: {}
