@@ -7,8 +7,9 @@ on:
 
 permissions: {}
 
+# デプロイの migration とダンプを同時に動かさない
 concurrency:
-  group: ikatodon-db-backup
+  group: ikatodon-deploy
   cancel-in-progress: false
 
 jobs:

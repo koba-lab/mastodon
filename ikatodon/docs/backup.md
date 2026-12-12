@@ -119,5 +119,5 @@ pg_restore --list mastodon.dump | head   # 読めることの確認
 
 ## 注意
 
-- ダンプ中はテーブルに共有ロックがかかる。`ALTER TABLE` を含む migration はダンプが終わるまで待たされるので、ダンプとデプロイを同時に動かさない
+- ダンプ中はテーブルに共有ロックがかかる。`ALTER TABLE` を含む migration はダンプが終わるまで待たされる。デプロイと同じ concurrency group にしてあるので、同時には動かない
 - ダンプは転送元の Web サーバーを通る。メモリはほとんど使わないが、ダンプの大きさ分の通信と SSH の暗号化の CPU は使う
