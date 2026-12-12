@@ -10,6 +10,13 @@ all:
     cf_account_id: "{{ hostvars['localhost'].cf_found_account_id }}"
     cf_tunnel_id: "{{ hostvars['localhost'].cf_found_tunnel_id }}"
     site_url: https://ika.queloud.net
+    # docker-compose.yml の検証用。compose_text（ファイルの中身）を渡して使う
+    expected_images:
+      - 'ghcr.io/koba-lab/ikatodon:{{ ikatodon_version }}'
+      - 'ghcr.io/koba-lab/ikatodon-streaming:{{ ikatodon_version }}'
+    ikatodon_images: >-
+      {{ (compose_text | from_yaml).services.values() | selectattr('image', 'defined')
+         | map(attribute='image') | select('match', 'ghcr\.io/koba-lab/ikatodon') | list }}
   children:
     web:
       vars:

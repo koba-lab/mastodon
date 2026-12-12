@@ -26,16 +26,17 @@
         that: ikatodon_version is defined and ikatodon_version is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
         fail_msg: '-e ikatodon_version=vX.Y.Z の形で指定する'
 
-    # ワークフローがチェックアウトした ikatodon ブランチの docker-compose.yml
+    # ワークフローがチェックアウトした ikatodon ブランチの docker-compose.yml。
+    # ghcr.io/koba-lab/ikatodon* を使うサービス（web・streaming・sidekiq）がすべて指定タグと完全一致すること
     - name: docker-compose.yml が指定したバージョンを指している
       ansible.builtin.assert:
-        that:
-          - ("ghcr.io/koba-lab/ikatodon:" ~ ikatodon_version) in compose_file
-          - ("ghcr.io/koba-lab/ikatodon-streaming:" ~ ikatodon_version) in compose_file
+        that: &compose_images_match
+          - ikatodon_images | length > 0
+          - ikatodon_images | reject('in', expected_images) | list | length == 0
         fail_msg: 'ikatodon ブランチの docker-compose.yml が {{ ikatodon_version }} になっていない'
         quiet: true
       vars:
-        compose_file: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../docker-compose.yml') }}"
+        compose_text: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../docker-compose.yml') }}"
 
     - name: サイトが正常に応答している
       ansible.builtin.uri:
@@ -45,9 +46,13 @@
         - /health
         - /api/v1/streaming/health
 
-    - name: ghcr の匿名トークンを取る
+    # パッケージは非公開なので、ワークフローの GITHUB_TOKEN（packages: read）で読む
+    - name: ghcr のトークンを取る
       ansible.builtin.uri:
         url: 'https://ghcr.io/token?scope=repository:koba-lab/{{ item }}:pull'
+        url_username: github-actions
+        url_password: "{{ lookup('ansible.builtin.env', 'GHCR_TOKEN') }}"
+        force_basic_auth: true
         return_content: true
       check_mode: false
       loop: [ikatodon, ikatodon-streaming]
@@ -173,11 +178,11 @@
 
     - name: pull した docker-compose.yml が指定したバージョンを指している
       ansible.builtin.assert:
-        that:
-          - ("ghcr.io/koba-lab/ikatodon:" ~ ikatodon_version) in (compose_file.content | b64decode)
-          - ("ghcr.io/koba-lab/ikatodon-streaming:" ~ ikatodon_version) in (compose_file.content | b64decode)
+        that: *compose_images_match
         fail_msg: 'ホストの docker-compose.yml が {{ ikatodon_version }} になっていない'
         quiet: true
+      vars:
+        compose_text: '{{ compose_file.content | b64decode }}'
       when: not ansible_check_mode
 
     # dry run ではイメージを取ってこない（取ったことにして先へ進む）

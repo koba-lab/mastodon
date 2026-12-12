@@ -1,5 +1,5 @@
 # Cloudflare のトンネル ikatodon-web に、今つながっているコネクタの origin_ip を調べて
-# cf_origin_ips に入れる。cf_wait_for_ip を渡すと、その IP のコネクタが現れるまで待つ。
+# cf_origin_ips に入れる。切断されて再接続待ち（is_pending_reconnect）の接続は数えない。cf_wait_for_ip を渡すと、その IP のコネクタが現れるまで待つ。
 #
 # 読み取りだけなので dry run（--check）でも実際に問い合わせる。
 # API の応答にはサーバーのグローバル IP が入るので no_log にしている（ログは公開）。
@@ -15,11 +15,11 @@
   no_log: true
   until: >-
     cf_wait_for_ip is not defined or
-    cf_wait_for_ip in (cf_connections.json.result | map(attribute='conns') | flatten | map(attribute='origin_ip') | list)
+    cf_wait_for_ip in (cf_connections.json.result | map(attribute='conns') | flatten | selectattr('is_pending_reconnect', 'defined') | rejectattr('is_pending_reconnect') | map(attribute='origin_ip') | list)
   retries: '{{ 18 if cf_wait_for_ip is defined else 0 }}'
   delay: 10
 
 - name: コネクタの origin_ip を記録する
   ansible.builtin.set_fact:
-    cf_origin_ips: "{{ cf_connections.json.result | map(attribute='conns') | flatten | map(attribute='origin_ip') | unique | sort | list }}"
+    cf_origin_ips: "{{ cf_connections.json.result | map(attribute='conns') | flatten | selectattr('is_pending_reconnect', 'defined') | rejectattr('is_pending_reconnect') | map(attribute='origin_ip') | unique | sort | list }}"
   no_log: true
