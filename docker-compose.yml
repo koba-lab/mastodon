@@ -59,7 +59,7 @@ services:
   web:
     # You can uncomment the following line if you want to not use the prebuilt image, for example if you have local code changes
     # build: .
-    # sidekiq も同じイメージを使う（下の *ikatodon-image）。タグを書くのはここだけ
+    # sidekiq も同じイメージを使う（*ikatodon-image）
     image: &ikatodon-image ghcr.io/koba-lab/ikatodon:v5.0.1.1
     restart: always
     env_file: .env.production

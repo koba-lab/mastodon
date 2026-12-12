@@ -46,14 +46,14 @@ jobs:
           sparse-checkout-cone-mode: false
 
       # web・sidekiq は ghcr.io/koba-lab/ikatodon、streaming は ghcr.io/koba-lab/ikatodon-streaming で、
-      # タグがすべて同じであること。web の SOURCE_TAG（about ページのソースコードリンク）もそのタグであること
+      # タグがすべて同じであること。web の SOURCE_TAG もそのタグであること
       - name: Read the version from docker-compose.yml
         id: read
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          # yq は runner に入っている mikefarah/yq。sidekiq の image は web のアンカーを参照しているので explode で展開して読む
+          # yq は runner に入っている mikefarah/yq。アンカー（*ikatodon-image）を展開して読む
           read_compose() { yq "explode(.) | $1" docker-compose.yml; }
           web=$(read_compose .services.web.image)
           sidekiq=$(read_compose .services.sidekiq.image)
@@ -65,7 +65,7 @@ jobs:
             echo "::error::docker-compose.yml のイメージがそろっていない（web: $web / sidekiq: $sidekiq / streaming: $streaming）"
             exit 1
           fi
-          # 4 つ目の数字は、上流の版は同じままイカトドン側だけを出し直すときに使う（v5.0.1.1 など）
+          # 4 つ目の数字は、上流と同じ版をイカトドン側で出し直すときに使う
           if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             echo "::error::タグが vX.Y.Z または vX.Y.Z.N の形ではない: $version"
             exit 1
@@ -358,8 +358,8 @@ jobs:
             connected "${!origin_var}" || { echo "::error::node$i のトンネルがつながっていない"; exit 1; }
             echo "node$i のトンネル: OK"
           done
-          # about ページのソースコードリンクが新しいタグを指している（人が見て確かめる目印）。
-          # API の応答はキャッシュされることがあるので、食い違っても失敗にはせず警告だけ出す
+          # about ページのソースコードリンクが新しいタグを指している。
+          # API の応答はキャッシュされることがあるので、食い違っても警告だけにする
           source_url=$(curl -fsS "$SITE_URL/api/v2/instance" | jq -r .source_url)
           echo "source_url: $source_url"
           echo "source_url: $source_url" >> "$GITHUB_STEP_SUMMARY"
