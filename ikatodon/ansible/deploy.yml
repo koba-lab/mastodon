@@ -11,46 +11,27 @@
 # ---------------------------------------------------------------------------
 # 0. Ansible 用の Python を用意する
 #
-# Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えないため、python-build-standalone の
-# Python を ~/.ikatodon/python-<リリース> に置く。OS の Python や apt には触らない。
+# Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えないため、mise で Python を入れる。
+# 置き場所・更新・削除は mise の仕様どおり（~/.local/bin/mise、~/.local/share/mise/）。
+# OS の Python や apt には触らない。
 #
-# 自動では更新されない。上げるときは inventory.yml の python_release（と python_minor）を書き換える。
-# ディレクトリ名にリリースが入っているので、次のデプロイで入れ直し、古いものは消える。
 # まだ Python が無いので、Python 不要の raw（SSH でコマンドを流すだけ）で実行する。
 # ---------------------------------------------------------------------------
 - name: Ansible 用の Python を用意する
   hosts: web
   gather_facts: false
   tasks:
-    - name: Python が無ければ入れる
+    - name: mise で Python を入れ、更新し、使っていない版を消す
       ansible.builtin.raw: |
         set -eu
-        dest='{{ deploy_python_dir }}'
-        # 別のリリースの Python は消す（python_release を上げると入れ直しになる）
-        for d in "$(dirname "$dest")"/python-*; do
-          if [ -e "$d" ] && [ "$d" != "$dest" ]; then rm -rf "$d"; fi
-        done
-        if [ -x "$dest/bin/python3" ]; then echo present; exit 0; fi
-
-        base='https://github.com/astral-sh/python-build-standalone/releases/download/{{ python_release }}'
-        tmp="$(mktemp -d)"
-        trap 'rm -rf "$tmp"' EXIT
-
-        # 同じリリースの SHA256SUMS で検証する
-        curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
-        pattern=' cpython-{{ python_minor | regex_escape }}\.[0-9]+\+{{ python_release }}'
-        pattern="$pattern"'-x86_64-unknown-linux-gnu-install_only\.tar\.gz$'
-        line="$(grep -E "$pattern" "$tmp/SHA256SUMS")"
-        file="${line##* }"
-        curl -fsSL -o "$tmp/$file" "$base/$(printf '%s' "$file" | sed 's/+/%2B/')"
-        (cd "$tmp" && printf '%s\n' "$line" | sha256sum -c -)
-
-        mkdir -p "$tmp/python" "$(dirname "$dest")"
-        tar -xzf "$tmp/$file" -C "$tmp/python" --strip-components=1
-        mv "$tmp/python" "$dest"
-        "$dest/bin/python3" --version
-      register: python_bootstrap
-      changed_when: "'present' not in python_bootstrap.stdout"
+        export MISE_YES=1
+        mise="$HOME/.local/bin/mise"
+        # https://mise.jdx.dev/installing-mise.html（チェックサムを検証してから入れる）
+        if [ ! -x "$mise" ]; then curl -fsSL https://mise.run | sh; fi
+        "$mise" use --global 'python@{{ python_version }}'
+        "$mise" upgrade --prune python
+        "$mise" prune --tools
+      changed_when: false
 
 # ---------------------------------------------------------------------------
 # 1. 始める前の確認（何も変更しない）
