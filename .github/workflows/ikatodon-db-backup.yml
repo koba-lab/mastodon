@@ -1,16 +1,10 @@
 name: DB backup
 
-# DB サーバーの PostgreSQL を毎日ダンプし、Cloudflare R2 に置く。方式と前提は ikatodon/docs/backup.md を参照。
-#
-# このワークフローは起動役だけ。DB サーバーへ SSH すると、authorized_keys の強制コマンドが
-# pg_dump → age（公開鍵で暗号化）→ rclone で R2 へ直接ストリームする。ダンプはこの runner を通らない。
-#
-# このリポジトリはパブリックで、Actions のログは誰でも読める。DB サーバーの IP と R2 のアカウント ID は
-# secrets から読み、ログに出さない。artifact は上げない。
+# DB の毎日のバックアップ。方式とセットアップは ikatodon/docs/backup.md
 
 on:
   schedule:
-    # 毎日 04:30 JST（19:30 UTC）。GitHub の schedule は混んでいると数十分遅れることがある
+    # 毎日 04:30 JST
     - cron: '30 19 * * *'
   workflow_dispatch:
 
@@ -26,7 +20,6 @@ jobs:
     if: github.repository == 'koba-lab/mastodon'
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    # 承認なし・ikatodon ブランチ限定の Environment。毎日の実行を承認待ちで止めないため production とは分ける
     environment: backup
     env:
       BUCKET: ikatodon-db-backup
@@ -46,7 +39,7 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$BACKUP_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          # known_hosts は「IP 鍵の種類 鍵」の 1 行。接続先の IP はその先頭から取り、別の secret に持たない
+          # 接続先は known_hosts の先頭の IP
           printf '%s\n' "$BACKUP_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
           host=$(awk 'NR == 1 { print $1 }' ~/.ssh/known_hosts)
@@ -61,9 +54,7 @@ jobs:
             ServerAliveCountMax 4
           EOF
 
-      # DB サーバーに渡すのは、このダンプ 1 つにだけ書き込める 3 時間限りの認証情報。
-      # 長期の R2 トークン（secrets）は runner の外に出さない。
-      # R2 の一時認証情報をローカルで署名して作る（https://developers.cloudflare.com/r2/api/s3/temporary-credentials/）
+      # このダンプにだけ書ける R2 の一時認証情報（https://developers.cloudflare.com/r2/api/s3/temporary-credentials/）
       - name: Issue upload credentials
         run: |
           object=ikatodon-db-$(date -u +%Y%m%dT%H%M%SZ).dump.age
@@ -72,7 +63,6 @@ jobs:
           b64url() { basenc --base64url -w0 | tr -d '='; }
           now=$(date +%s)
           header=$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | b64url)
-          # rclone rcat のマルチパートアップロードに要る操作だけ。読み出し・一覧・削除はできない
           payload=$(jq -cn \
             --arg bucket "$BUCKET" --arg object "$object" \
             --arg sub "$R2_ACCOUNT_ID" --arg iss "$R2_ACCESS_KEY_ID" --arg aud "$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
@@ -95,8 +85,6 @@ jobs:
           echo "UPLOAD_TOKEN=$token" >> "$GITHUB_ENV"
           echo "保存先: $BUCKET/$object（認証情報の期限: $(date -u -d "@$((now + 3 * 3600))" '+%H:%M UTC')）"
 
-      # 強制コマンドが標準入力から 5 行を読む（ikatodon/docs/backup.md の「強制コマンド」）。
-      # ログには pg_dump -v の進み具合と、rclone の転送量（30 秒ごと）が出る
       - name: Dump and upload
         run: |
           set +e
@@ -109,13 +97,13 @@ jobs:
           echo "終了コード: $code（$((SECONDS / 60)) 分 $((SECONDS % 60)) 秒）"
           exit "$code"
 
-      # 全段が成功したときだけ、目印の .ok を置く。.ok の無いダンプは途中で切れている可能性があるので使わない
+      # 成功したダンプの目印
       - name: Mark as complete
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
-          # R2 が受け付けないチェックサムを AWS CLI が付けないようにする
+          # R2 で使えないチェックサムを付けない
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
