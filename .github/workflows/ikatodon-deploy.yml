@@ -245,10 +245,16 @@ jobs:
               echo "（dry run のため実行しない）git pull / docker compose pull"
             else
               on "$ip" 'git -C ~/live pull --ff-only origin ikatodon'
-              # pull したあとの docker-compose.yml が、このワークフローのバージョンを指している
-              images=$(on "$ip" 'cd ~/live && docker compose config --images')
-              for image in "ghcr.io/koba-lab/ikatodon:$VERSION" "ghcr.io/koba-lab/ikatodon-streaming:$VERSION"; do
-                grep -qxF "$image" <<<"$images" || { echo "::error::node$i の docker-compose.yml が $VERSION になっていない"; exit 1; }
+              # pull したあとの実際の compose 設定（override も含む）で、web・sidekiq・streaming の
+              # イメージがそれぞれ期待する値と完全一致する
+              # （config 全体は .env.production の中身を含むので取り寄せず、サービスごとのイメージだけを読む）
+              for pair in "web ghcr.io/koba-lab/ikatodon" "sidekiq ghcr.io/koba-lab/ikatodon" "streaming ghcr.io/koba-lab/ikatodon-streaming"; do
+                read -r service repo <<<"$pair"
+                actual=$(on "$ip" "cd ~/live && docker compose config --images $service")
+                if [ "$actual" != "$repo:$VERSION" ]; then
+                  echo "::error::node$i の $service が $repo:$VERSION になっていない（$actual）"
+                  exit 1
+                fi
               done
               on "$ip" 'cd ~/live && docker compose pull --quiet'
             fi
