@@ -38,7 +38,9 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
 | トンネルの停止・起動                | `community.docker.docker_compose_v2`（stopped / present） |
 | `up -d` して healthy になるまで待つ | `community.docker.docker_compose_v2` の `wait: true`      |
 | `/health`、Cloudflare のコネクタ数  | `ansible.builtin.uri`                                     |
-| migration を 1 回だけ流す           | `run_once: true`                                          |
+| migration を 1 回だけ流す           | 1 台だけを対象にした別の play に分ける（下の注意）        |
+
+`run_once: true` は play 全体ではなく `serial` のバッチごとに 1 回効く。入れ替えの play（`serial: 1`）に migration を置くとノードごとに流れ、post-migration が全台の入れ替え前に走り得る。pre-migration・入れ替え・post-migration は別々の play にし、migration の play は 1 台だけを対象にする。
 
 自前のシェルスクリプトを SSH の強制コマンド（`authorized_keys` の `command=`）にする案も検討したが、保守するスクリプトが増えるため採らない。その代わり、デプロイ用の鍵は任意のコマンドを実行できるので、承認付きの Environment（`ikatodon` ブランチに限定）で secrets を守る。
 
@@ -74,11 +76,11 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
 ① 承認
 ② preflight     サイトの health、Cloudflare のコネクタ 2 台、ghcr にタグがあるか
 ③ 準備          両ノードで git pull と compose pull（まだ入れ替えない）
-④ pre-migrate   migration があるときだけ、1 回
+④ pre-migrate   1 台で 1 回（未適用が無ければ何もしない）
 ⑤ node1         トンネル停止 → up -d → healthy → トンネル起動 → コネクタ 2 台に戻ったか確認
 ⑥ node2         同じ
-⑦ post-migrate  あるときだけ
+⑦ post-migrate  全台の入れ替え後に 1 回
 ⑧ 最終確認
 ```
 
-migration の有無は、稼働中のバージョン（`/api/v2/instance`）と指定したタグの `db/` の差分で判断する。
+pre-migration・post-migration は毎回流す。未適用の migration が無ければ `db:migrate` は何もしないので、バージョンの差分で要否を判断しない（post-migration が失敗したあとに同じタグで再実行すると、差分は空でも未適用の migration が残っているため）。
