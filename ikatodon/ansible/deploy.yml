@@ -74,6 +74,18 @@
       loop: '{{ ghcr_tokens.results }}'
       loop_control:
         label: '{{ item.item }}:{{ ikatodon_version }}'
+      register: ghcr_manifests
+      failed_when: false
+      # 失敗すると item（ghcr のトークンを含む）がログに出るので、結果は次の assert で見る
+      no_log: true
+
+    - name: 指定したタグのイメージが ghcr にあった
+      ansible.builtin.assert:
+        that: item.1 == 200
+        fail_msg: 'ghcr.io/koba-lab/{{ item.0 }}:{{ ikatodon_version }} が見つからない（HTTP {{ item.1 }}）'
+        quiet: true
+      # トークンを含まない名前と HTTP ステータスだけを渡す
+      loop: "{{ ghcr_manifests.results | map(attribute='item') | map(attribute='item') | zip(ghcr_manifests.results | map(attribute='status')) | list }}"
 
     # トークンが見られるアカウントは 1 つだけのはず
     - name: Cloudflare のアカウントを調べる

@@ -79,11 +79,13 @@ jobs:
         run: |
           set -euo pipefail
           cf() { curl -fsS -H "Authorization: Bearer $DEPLOY_CLOUDFLARE_TOKEN" "https://api.cloudflare.com/client/v4/$1"; }
-          account=$(cf accounts | jq -r '.result[0].id')
+          account=$(cf accounts | jq -er '.result[0].id')
           echo "::add-mask::$account"
-          tunnel=$(cf "accounts/$account/cfd_tunnel?name=ikatodon-web&is_deleted=false" | jq -r '.result[0].id')
+          tunnel=$(cf "accounts/$account/cfd_tunnel?name=ikatodon-web&is_deleted=false" | jq -er '.result[0].id')
           echo "::add-mask::$tunnel"
-          for ip in $(cf "accounts/$account/cfd_tunnel/$tunnel/connections" | jq -r '[.result[].conns[].origin_ip] | unique | .[]'); do
+          # 取得に失敗したら、マスクしないまま先へ進まないようここで止める
+          ips=$(cf "accounts/$account/cfd_tunnel/$tunnel/connections" | jq -er '[.result[].conns[].origin_ip] | unique | .[]')
+          for ip in $ips; do
             echo "::add-mask::$ip"
           done
 
