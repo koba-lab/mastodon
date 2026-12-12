@@ -76,7 +76,7 @@ git diff --stat <上流タグ> HEAD -- <ファイル>   # 出力が空なら上�
    - **独自変更なし** → 上流版をそのまま採用（失われるものはない）
    - **独自変更あり** → 独自部分を保持しつつ上流の変更を取り込む
 
-5. `docker-compose.yml` のイメージタグを新バージョンへ更新する（`ghcr.io/koba-lab/ikatodon` / `ikatodon-streaming` の 3 箇所）
+5. `docker-compose.yml` のイメージタグを新バージョンへ更新する（`ghcr.io/koba-lab/ikatodon` / `ikatodon-streaming` の 3 箇所と、web の `SOURCE_TAG` の計 4 箇所。そろっていないとデプロイのワークフローが止まる）
 
 6. **作業後の独自差分が作業前と一致することを確認する**。ファイル集合・行数が変わっていなければ、独自差分の増減はゼロ
 

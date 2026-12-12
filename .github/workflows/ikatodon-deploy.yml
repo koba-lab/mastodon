@@ -46,7 +46,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       # web・sidekiq は ghcr.io/koba-lab/ikatodon、streaming は ghcr.io/koba-lab/ikatodon-streaming で、
-      # タグがすべて同じであること
+      # タグがすべて同じであること。web の SOURCE_TAG（about ページのソースコードリンク）もそのタグであること
       - name: Read the version from docker-compose.yml
         id: read
         env:
@@ -64,8 +64,15 @@ jobs:
             echo "::error::docker-compose.yml のイメージがそろっていない（web: $web / sidekiq: $sidekiq / streaming: $streaming）"
             exit 1
           fi
-          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::タグが vX.Y.Z の形ではない: $version"
+          # 4 つ目の数字は、上流の版は同じままイカトドン側だけを出し直すときに使う（v5.0.1.1 など）
+          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::タグが vX.Y.Z または vX.Y.Z.N の形ではない: $version"
+            exit 1
+          fi
+          repository=$(yq '.services.web.environment.GITHUB_REPOSITORY' docker-compose.yml)
+          source_tag=$(yq '.services.web.environment.SOURCE_TAG' docker-compose.yml)
+          if [ "$repository" != koba-lab/mastodon ] || [ "$source_tag" != "$version" ]; then
+            echo "::error::web の GITHUB_REPOSITORY / SOURCE_TAG が koba-lab/mastodon / $version になっていない（$repository / $source_tag）"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -132,6 +139,11 @@ jobs:
 
           # dry run では docker compose に --dry-run を付ける
           compose_flags() { [ "$DRY_RUN" = true ] && echo --dry-run || true; }
+
+          # 動いている web・sidekiq・streaming のコンテナが使っているイメージ（「サービス名 イメージ」の行）
+          running_images() {
+            on "$1" 'cd ~/live && for s in web sidekiq streaming; do for id in $(docker compose ps -q "$s"); do echo "$s $(docker inspect -f "{{.Config.Image}}" "$id")"; done; done'
+          }
           EOF
           echo "BASH_ENV=$RUNNER_TEMP/helpers.sh" >> "$GITHUB_ENV"
 
@@ -272,6 +284,13 @@ jobs:
       - name: Swap one node at a time
         run: |
           flags=$(compose_flags)
+          # 実行画面の Summary に、ノードごとの入れ替え前後のイメージを表で出す
+          {
+            echo "### 入れ替え結果"
+            echo
+            echo "| ノード | サービス | 入れ替え前 | 入れ替え後 |"
+            echo "| --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
           for i in 1 2; do
             other=$((3 - i))
             ip_var=NODE${i}_SSH; ip=${!ip_var}
@@ -284,11 +303,33 @@ jobs:
               exit 1
             fi
 
+            before=$(running_images "$ip")
+
             echo "トンネルを止める（このノードへの振り分けを外す）"
             on "$ip" "cd ~/ikatodon-web && docker compose $flags stop --timeout 45 tunnel"
 
             echo "新しいイメージで起動し、healthy になるまで待つ"
             on "$ip" "cd ~/live && docker compose $flags up -d --pull never --wait --wait-timeout 300"
+
+            after=$(running_images "$ip")
+            for service in web sidekiq streaming; do
+              b=$(awk -v s="$service" '$1 == s { print $2 }' <<<"$before")
+              a=$(awk -v s="$service" '$1 == s { print $2 }' <<<"$after")
+              if [ "$DRY_RUN" = true ]; then a="（dry run のため入れ替えない）"; else a="\`${a:-なし}\`"; fi
+              echo "| node$i | $service | \`${b:-なし}\` | $a |" >> "$GITHUB_STEP_SUMMARY"
+            done
+
+            # 新しいイメージのコンテナに入れ替わっている（dry run では入れ替えないので見ない）
+            if [ "$DRY_RUN" != true ]; then
+              for pair in "web ghcr.io/koba-lab/ikatodon" "sidekiq ghcr.io/koba-lab/ikatodon" "streaming ghcr.io/koba-lab/ikatodon-streaming"; do
+                read -r service repo <<<"$pair"
+                actual=$(awk -v s="$service" '$1 == s { print $2 }' <<<"$after")
+                if [ "$actual" != "$repo:$VERSION" ]; then
+                  echo "::error::node$i の $service が $repo:$VERSION で動いていない（${actual:-コンテナなし}）"
+                  exit 1
+                fi
+              done
+            fi
 
             echo "web と streaming が応答する"
             on "$ip" 'curl -fsS -o /dev/null http://127.0.0.1:3000/health && curl -fsS -o /dev/null http://127.0.0.1:4000/api/v1/streaming/health'
@@ -316,6 +357,14 @@ jobs:
             connected "${!origin_var}" || { echo "::error::node$i のトンネルがつながっていない"; exit 1; }
             echo "node$i のトンネル: OK"
           done
+          # about ページのソースコードリンクが新しいタグを指している（人が見て確かめる目印）。
+          # API の応答はキャッシュされることがあるので、食い違っても失敗にはせず警告だけ出す
+          source_url=$(curl -fsS "$SITE_URL/api/v2/instance" | jq -r .source_url)
+          echo "source_url: $source_url"
+          echo "source_url: $source_url" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" != true ] && [ "$source_url" != "https://github.com/koba-lab/mastodon/tree/$VERSION" ]; then
+            echo "::warning::source_url がまだ $VERSION を指していない（キャッシュの可能性あり。少し待って about ページを確認する）"
+          fi
 
       - name: Remove SSH key
         if: always()
