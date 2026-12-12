@@ -123,7 +123,7 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
 
 ### 4. 実行する（ブラウザ）
 
-**Actions → Deploy → Run workflow**（ブランチは `ikatodon`）で実行し、**Review deployments** で承認する。デプロイするバージョンは入力せず、`ikatodon` ブランチの `docker-compose.yml` のタグを使う（web・streaming・sidekiq のタグがそろっていなければ止まる）。承認の前に、実行画面の `version` ジョブにデプロイするバージョンが出るので、それを確かめてから承認する。
+**Actions → Deploy → Run workflow**（ブランチは `ikatodon`）で実行し、**Review deployments** で承認する。デプロイするバージョンは入力せず、`ikatodon` ブランチの `docker-compose.yml` のタグを使う（web・streaming・sidekiq のタグと、web の `SOURCE_TAG` がそろっていなければ止まる）。承認の前に、実行画面の `version` ジョブにデプロイするバージョンが出るので、それを確かめてから承認する。
 
 `dry_run` は既定でオンになっている。オンのときも同じ step を最後まで通す。
 
@@ -133,8 +133,17 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
 
 ホストのソースとコンテナには触らない。入れ替えるときは `dry_run` を外す。
 
+### 反映を確かめる
+
+- 実行画面の **Summary** に、ノードごとの web・sidekiq・streaming の「入れ替え前 → 入れ替え後」のイメージが表で出る。入れ替え後のイメージが新しいタグでなければ、ワークフローがそのノードで止まる
+- about ページの「ソースコード」リンク（`/api/v2/instance` の `source_url`）が `https://github.com/koba-lab/mastodon/tree/<タグ>` を指す。`docker-compose.yml` の web に `GITHUB_REPOSITORY` と `SOURCE_TAG` を渡しているため
+
+### 上流の版が同じままイカトドン側だけを出し直す
+
+タグに 4 つ目の数字を付ける（`v5.0.1.1` など）。ビルドは PEP 440 の形としてそのタグでイメージを作る。Mastodon が名乗るバージョン（`5.0.1`）は変わらないので、反映は上のイメージの表とソースコードリンクで確かめる。
+
 初めて使うときは、次の順に試す。
 
 1. `dry_run` オンで実行する（`ikatodon` ブランチが今の本番のバージョンを指している状態で）
-2. `dry_run` オフで、同じ状態のまま実行する。イメージが同じなのでコンテナは入れ替わらず、トンネルを 1 台ずつ止めて戻す流れだけが通る
+2. `dry_run` オフで、4 つ目の数字を付けたタグ（今の本番が `v5.0.1` なら `v5.0.1.1`）で実行する。中身は同じでもタグが変わるのでコンテナが入れ替わり、無停止の入れ替えを本当に試せる（同じタグのままだとコンテナは入れ替わらない）
 3. 新しいバージョンで本番のデプロイ
