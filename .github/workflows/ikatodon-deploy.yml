@@ -46,7 +46,8 @@ jobs:
           sparse-checkout: docker-compose.yml
           sparse-checkout-cone-mode: false
 
-      # ghcr.io/koba-lab/ikatodon* を使うサービス（web・streaming・sidekiq）のタグがすべて同じであること
+      # web・sidekiq は ghcr.io/koba-lab/ikatodon、streaming は ghcr.io/koba-lab/ikatodon-streaming で、
+      # タグがすべて同じであること
       - name: Read the version from docker-compose.yml
         id: read
         env:
@@ -54,9 +55,14 @@ jobs:
         run: |
           set -euo pipefail
           # yq は runner に入っている mikefarah/yq
-          tags=$(yq '.services[].image' docker-compose.yml | { grep -E '^ghcr\.io/koba-lab/ikatodon(-streaming)?:' || true; } | sed 's/^.*://' | sort -u)
-          if [ "$(printf '%s\n' "$tags" | grep -c .)" -ne 1 ]; then
-            echo "::error::docker-compose.yml の ikatodon イメージのタグがそろっていない: $(echo $tags)"
+          web=$(yq '.services.web.image' docker-compose.yml)
+          sidekiq=$(yq '.services.sidekiq.image' docker-compose.yml)
+          streaming=$(yq '.services.streaming.image' docker-compose.yml)
+          tags=${web#ghcr.io/koba-lab/ikatodon:}
+          if [ "$web" != "ghcr.io/koba-lab/ikatodon:$tags" ] ||
+             [ "$sidekiq" != "ghcr.io/koba-lab/ikatodon:$tags" ] ||
+             [ "$streaming" != "ghcr.io/koba-lab/ikatodon-streaming:$tags" ]; then
+            echo "::error::docker-compose.yml のイメージがそろっていない（web: $web / sidekiq: $sidekiq / streaming: $streaming）"
             exit 1
           fi
           if ! [[ "$tags" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -116,6 +122,10 @@ jobs:
           # 取得に失敗したら、マスクしないまま先へ進まないようここで止める
           ips=$(cf "accounts/$account/cfd_tunnel/$tunnel/connections" | jq -er '[.result[].conns[].origin_ip] | unique | .[]')
           for ip in $ips; do
+            echo "::add-mask::$ip"
+          done
+          # SSH に使う IPv4（IPv6 から戻したもの）も伏せる
+          for ip in $(printf '%s\n' $ips | ./origin-ipv4); do
             echo "::add-mask::$ip"
           done
 

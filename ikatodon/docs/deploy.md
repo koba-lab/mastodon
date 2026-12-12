@@ -69,6 +69,7 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
   - セルフホストランナーは使わない（パブリックリポジトリのため。`infrastructure.md` 5 節）
 - 鍵などの secrets は承認付きの Environment `production` に置く。承認されるまでジョブに渡らない
 - Web サーバーの IP は secrets に持たない。Cloudflare のトンネル `ikatodon-web` につながっているコネクタの origin_ip から毎回見つける（2 台そろっていなければ始めない）。同じ情報を 2 か所で管理しないため
+  - cloudflared は IPv6 で Cloudflare につなぐので origin_ip は IPv6 になるが、GitHub Actions の runner は IPv6 を使えない。ConoHa VPS の IPv6 は末尾 4 つに IPv4 を書いた形なので、そこから IPv4 に戻して SSH する（`ikatodon/ansible/origin-ipv4`）。ConoHa の付け方に頼った暫定の方法で、C にしたら見直す
 - 接続先はホスト鍵で固定する。`known_hosts` には IP を書かず鍵だけを登録するので、鍵が違うホストには SSH がつながらない
 - Actions のログは誰でも読める。IP を扱うタスクは `no_log` にし、ログにはノード番号だけを出す。artifact は上げない
 - 1 台の入れ替えに失敗したら、そのノードはトンネルを外したまま止める。もう片方が配信を続けるので 502 にならない。自動ロールバックは最初は行わない

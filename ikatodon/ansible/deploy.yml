@@ -27,12 +27,13 @@
         fail_msg: '-e ikatodon_version=vX.Y.Z の形で指定する'
 
     # ワークフローがチェックアウトした ikatodon ブランチの docker-compose.yml。
-    # ghcr.io/koba-lab/ikatodon* を使うサービス（web・streaming・sidekiq）がすべて指定タグと完全一致すること
+    # web・sidekiq・streaming のイメージが、それぞれ期待するリポジトリの指定タグと完全一致すること
     - name: docker-compose.yml が指定したバージョンを指している
       ansible.builtin.assert:
         that: &compose_images_match
-          - ikatodon_images | length > 0
-          - ikatodon_images | reject('in', expected_images) | list | length == 0
+          - compose_services.web.image | default('') == expected_images.web
+          - compose_services.sidekiq.image | default('') == expected_images.sidekiq
+          - compose_services.streaming.image | default('') == expected_images.streaming
         fail_msg: 'ikatodon ブランチの docker-compose.yml が {{ ikatodon_version }} になっていない'
         quiet: true
       vars:
@@ -138,12 +139,25 @@
 
     # ホスト鍵は known_hosts で固定している（IP を書かず、鍵だけを登録）。
     # 鍵が違うホストには SSH がつながらないので、別のサーバーで実行されることはない
+    # origin_ip が IPv6 のときは IPv4 に戻す（origin-ipv4 を参照）。runner は IPv6 を使えないため
+    - name: SSH に使う IPv4 を求める
+      ansible.builtin.command:
+        argv:
+          ['{{ ansible_playbook_python }}', '{{ playbook_dir }}/origin-ipv4']
+        stdin: "{{ cf_origin_ips | join('\n') }}"
+      check_mode: false
+      changed_when: false
+      register: cf_ssh_ips
+      no_log: true
+
     - name: Web サーバーを node1 / node2 として加える
       ansible.builtin.add_host:
         name: '{{ item.1 }}'
         groups: web
-        ansible_host: '{{ item.0 }}'
-      loop: "{{ cf_origin_ips | zip(['node1', 'node2']) | list }}"
+        ansible_host: '{{ item.0.1 }}'
+        # コネクタの照合には Cloudflare から見た元の IP を使う
+        cf_origin_ip: '{{ item.0.0 }}'
+      loop: "{{ cf_origin_ips | zip(cf_ssh_ips.stdout_lines) | zip(['node1', 'node2']) | list }}"
       no_log: true
 
 # ---------------------------------------------------------------------------
@@ -238,7 +252,7 @@
 
     - name: もう片方のトンネルが生きている
       ansible.builtin.assert:
-        that: (groups['web'] | difference([inventory_hostname]) | map('extract', hostvars, 'ansible_host') | list) is subset(cf_origin_ips)
+        that: (groups['web'] | difference([inventory_hostname]) | map('extract', hostvars, 'cf_origin_ip') | list) is subset(cf_origin_ips)
         fail_msg: 'もう片方のノードのトンネルがつながっていない。止めると全断するので進めない'
         quiet: true
 
@@ -275,7 +289,7 @@
     - name: このノードのコネクタが Cloudflare に戻るまで待つ
       ansible.builtin.include_tasks: tasks/cloudflare_origin_ips.yml
       vars:
-        cf_wait_for_ip: '{{ ansible_host }}'
+        cf_wait_for_ip: '{{ cf_origin_ip }}'
 
 # ---------------------------------------------------------------------------
 # 5. post-deployment migration（全台の入れ替え後に 1 回）
@@ -314,5 +328,5 @@
 
     - name: 2 台ともトンネルがつながっている
       ansible.builtin.assert:
-        that: (groups['web'] | map('extract', hostvars, 'ansible_host') | list) is subset(cf_origin_ips)
+        that: (groups['web'] | map('extract', hostvars, 'cf_origin_ip') | list) is subset(cf_origin_ips)
         quiet: true

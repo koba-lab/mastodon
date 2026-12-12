@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+# Cloudflare のコネクタの origin_ip（IPv6 のことがある）から、SSH に使う IPv4 を求める。
+#
+# cloudflared は IPv6 で Cloudflare につなぐことがあり、そのとき origin_ip は IPv6 になる。
+# GitHub Actions の runner は IPv6 を使えないので、IPv4 が必要になる。ConoHa VPS の IPv6 は
+# 末尾 4 つに IPv4 をそのまま書いた形（2400:...:163:44:167:100 → 163.44.167.100）なので、
+# そこから戻す。VPS ごと入れ替える方式（deploy.md の C）にしたら見直す。
+#
+# 標準入力に 1 行 1 つ IP を受け取り、同じ順に IPv4 を出力する。戻せないときは失敗する。
+# 接続先はホスト鍵で固定しているので、仮に違う IPv4 になっても別のサーバーにはつながらない。
+import ipaddress
+import sys
+
+
+def to_ipv4(text: str) -> str:
+    ip = ipaddress.ip_address(text.strip())
+    if ip.version == 4:
+        return str(ip)
+    groups = ip.exploded.split(':')[-4:]
+    octets = [g.lstrip('0') or '0' for g in groups]
+    if not all(o.isdigit() and int(o) <= 255 for o in octets):
+        raise ValueError('IPv6 の末尾が IPv4 の形になっていない')
+    return '.'.join(octets)
+
+
+# IP をログに出さないよう、失敗しても入力は表示しない（Actions のログは公開）
+try:
+    for line in sys.stdin:
+        if line.strip():
+            print(to_ipv4(line))
+except ValueError:
+    sys.exit('origin_ip から IPv4 を求められない')
