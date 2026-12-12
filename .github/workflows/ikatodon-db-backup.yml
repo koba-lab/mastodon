@@ -111,12 +111,6 @@ jobs:
             -L "127.0.0.1:$LOCAL_PORT:$DB_HOST:$DB_PORT" "mastodon@$WEB"
           echo "転送を開いた"
 
-      - name: Install age
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq age > /dev/null
-          age --version
-
       - name: Dump and upload
         env:
           RCLONE_CONFIG_R2_TYPE: s3
@@ -131,7 +125,7 @@ jobs:
           # ディスクには書かない（平文が Docker のログに残らないよう、pg_dump はログを取らない）。どの段が失敗しても pipefail で失敗になる
           docker run --rm --log-driver none --network host -e PGUSER -e PGDATABASE -e PGPASSWORD postgres:16 \
             pg_dump -h 127.0.0.1 -p "$LOCAL_PORT" -Fc -v |
-            age -r "$AGE_RECIPIENT" |
+            docker run --rm -i --log-driver none alpine:3 sh -c 'apk add -q --no-cache age >&2 && exec age -r "$1"' sh "$AGE_RECIPIENT" |
             docker run --rm -i -e RCLONE_CONFIG_R2_TYPE -e RCLONE_CONFIG_R2_PROVIDER -e RCLONE_CONFIG_R2_NO_CHECK_BUCKET \
               -e RCLONE_CONFIG_R2_ACCESS_KEY_ID -e RCLONE_CONFIG_R2_SECRET_ACCESS_KEY -e "RCLONE_CONFIG_R2_ENDPOINT=$R2_ENDPOINT" \
               rclone/rclone:1.76.1 rcat --s3-chunk-size 32M --stats 30s --stats-log-level NOTICE --stats-one-line "r2:$BUCKET/$object"
