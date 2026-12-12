@@ -68,14 +68,16 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
   - Tunnel 経由の SSH は使わない。デプロイ中はそのノードのトンネルを止めるので切れるうえ、2 台が同じトンネルにつながっているため、1 つのホスト名で特定のノードを狙えない
   - セルフホストランナーは使わない（パブリックリポジトリのため。`infrastructure.md` 5 節）
 - 鍵などの secrets は承認付きの Environment `production` に置く。承認されるまでジョブに渡らない
-- Actions のログは誰でも読める。ホスト名・IP は secrets に入れてマスクし、ログにはノード番号だけを出す。artifact は上げない
+- Web サーバーの IP は secrets に持たない。Cloudflare のトンネル `ikatodon-web` につながっているコネクタの origin_ip から毎回見つける（2 台そろっていなければ始めない）。同じ情報を 2 か所で管理しないため
+- 接続先はホスト鍵で固定する。`known_hosts` には IP を書かず鍵だけを登録するので、鍵が違うホストには SSH がつながらない
+- Actions のログは誰でも読める。IP を扱うタスクは `no_log` にし、ログにはノード番号だけを出す。artifact は上げない
 - 1 台の入れ替えに失敗したら、そのノードはトンネルを外したまま止める。もう片方が配信を続けるので 502 にならない。自動ロールバックは最初は行わない
 
 ## デプロイの流れ（予定）
 
 ```
 ① 承認
-② preflight     サイトの health、Cloudflare のコネクタ 2 台、ghcr にタグがあるか
+② preflight     サイトの health、ghcr にタグがあるか、Cloudflare のコネクタ 2 台から Web サーバーを見つける
 ③ 準備          両ノードで git pull と compose pull（まだ入れ替えない）
 ④ pre-migrate   1 台で 1 回（未適用が無ければ何もしない）
 ⑤ node1         トンネル停止 → up -d → healthy → トンネル起動 → コネクタ 2 台に戻ったか確認
@@ -96,15 +98,15 @@ ssh-keygen -t ed25519 -N '' -C ikatodon-deploy-gha -f ikatodon-deploy-gha
 
 公開鍵 `ikatodon-deploy-gha.pub` を、2 台とも `mastodon` ユーザーの `~/.ssh/authorized_keys` に追加する。
 
-ホスト鍵は各サーバーで読み、`DEPLOY_KNOWN_HOSTS` に使う（`<IP>` は `DEPLOY_HOST_n` と同じグローバル IP）。
+ホスト鍵は各サーバーで読み、`DEPLOY_KNOWN_HOSTS` に使う。IP は書かず、ホスト名を `*` にする（接続先の IP は Cloudflare から見つけるため。鍵が一致しないホストにはつながらない）。
 
 ```bash
-awk -v h='<IP>' '{print h, $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
+awk '{print "*", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
 ### 2. Cloudflare の API トークンを作る
 
-Cloudflare のダッシュボードで、権限が **Account → Cloudflare Tunnel → Read** だけのトークンを作る。デプロイ中にコネクタの状態を読むためだけに使う。
+Cloudflare のダッシュボードで、権限が **Account → Cloudflare Tunnel → Read** だけのトークンを作る（Account Resources は対象のアカウントだけ）。アカウント ID とトンネル ID はこのトークンとトンネル名から引くので、別に登録しない。ikatodon-web に同じ権限のトークンがあれば、その値を使ってよい。
 
 ### 3. Environment と secrets を作る（ブラウザ）
 
@@ -115,23 +117,27 @@ Cloudflare のダッシュボードで、権限が **Account → Cloudflare Tunn
 
 **Environment secrets** に登録する。
 
-| 名前                              | 値                                              |
-| --------------------------------- | ----------------------------------------------- |
-| `DEPLOY_SSH_KEY`                  | 秘密鍵 `ikatodon-deploy-gha` の中身             |
-| `DEPLOY_KNOWN_HOSTS`              | 手順 1 の `awk` の出力を 2 台分、2 行にしたもの |
-| `DEPLOY_HOST_1` / `DEPLOY_HOST_2` | 各サーバーのグローバル IP                       |
-| `CLOUDFLARE_API_TOKEN`            | 手順 2 のトークン                               |
-| `CLOUDFLARE_ACCOUNT_ID`           | Cloudflare のアカウント ID                      |
-| `CLOUDFLARE_TUNNEL_ID`            | トンネル `ikatodon-web` の ID                   |
+| 名前                   | 値                                              |
+| ---------------------- | ----------------------------------------------- |
+| `DEPLOY_SSH_KEY`       | 秘密鍵 `ikatodon-deploy-gha` の中身             |
+| `DEPLOY_KNOWN_HOSTS`   | 手順 1 の `awk` の出力を 2 台分、2 行にしたもの |
+| `CLOUDFLARE_API_TOKEN` | 手順 2 のトークン                               |
 
 ### 4. 実行する（ブラウザ）
 
 **Actions → Deploy → Run workflow**（ブランチは `ikatodon`）でタグを入れ、**Review deployments** で承認する。
 
-`dry_run` は既定でオンになっている。オンのときは確認（`ikatodon/ansible/check.yml`）だけを行う: `git pull` と Python イメージの pull、サイトの health、ghcr のタグ、Cloudflare のコネクタ、ホストでモジュールと `docker compose` が動くか（`--dry-run`）。動いているコンテナやトンネルには触らない。入れ替えるときは `dry_run` を外す。
+`dry_run` は既定でオンになっている。オンのときは `deploy.yml` を `--check` で最後まで通す。
+
+| 実際にやる                                                                                       | やらない                              | 予測だけ                                                               |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------- | ---------------------------------------------------------------------- |
+| SSH、Cloudflare・health・ghcr の確認、Python イメージの pull、ホストのソースが pull できる状態か | `git pull`、`compose pull`、migration | トンネルの停止・起動、コンテナの入れ替え（`docker compose --dry-run`） |
+
+ホストのソースとコンテナには触らない。dry run は `git pull` しないので、Python のラッパーは前回のデプロイで届いたものを使う。入れ替えるときは `dry_run` を外す。
 
 初めて使うときは、次の順に試す。
 
+0. 2 台とも手で `git -C ~/live pull origin ikatodon` する（ラッパー `python-in-docker` をホストに届けるため。初回だけ）
 1. `dry_run` オンで、今の本番のバージョンを指定する
 2. `dry_run` オフで、今の本番のバージョンを指定する。イメージが同じなのでコンテナは入れ替わらず、トンネルを 1 台ずつ止めて戻す流れだけが通る
 3. 新しいバージョンで本番のデプロイ

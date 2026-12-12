@@ -3,8 +3,9 @@ name: Deploy
 # 本番デプロイ。ikatodon/ansible/deploy.yml を実行し、Web サーバーを 1 台ずつ入れ替える。
 # 方式と前提は ikatodon/docs/deploy.md を参照。
 #
-# このリポジトリはパブリックで、Actions のログは誰でも読める。ホスト名・IP・トークンは
-# Environment の secrets に入れて自動マスクさせる。artifact は上げない。
+# このリポジトリはパブリックで、Actions のログは誰でも読める。鍵とトークンは Environment の
+# secrets に入れる。Web サーバーの IP は Cloudflare から引き、ログには出さない（no_log）。
+# artifact は上げない。
 
 on:
   workflow_dispatch:
@@ -14,7 +15,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: 確認だけ（check.yml）。git pull と Python イメージの pull はするが、コンテナとトンネルには触らない
+        description: dry run（--check）。本番と同じ流れを通すが、git pull・compose pull・migration はせず、コンテナとトンネルには触らない
         required: false
         type: boolean
         default: true
@@ -39,6 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # 直下のファイル（docker-compose.yml）も一緒に取れる（cone モード）
           sparse-checkout: ikatodon/ansible
 
       - name: Check the version input
@@ -71,19 +73,15 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
-          DEPLOY_HOST_1: ${{ secrets.DEPLOY_HOST_1 }}
-          DEPLOY_HOST_2: ${{ secrets.DEPLOY_HOST_2 }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_TUNNEL_ID: ${{ secrets.CLOUDFLARE_TUNNEL_ID }}
           ANSIBLE_FORCE_COLOR: 'true'
         run: |
-          playbook=deploy.yml
+          check=()
           if [ "$DRY_RUN" = true ]; then
-            playbook=check.yml
-            echo "::notice::確認だけ（dry run）。コンテナとトンネルには触らない"
+            check=(--check)
+            echo "::notice::dry run。git pull・compose pull・migration はせず、コンテナとトンネルには触らない"
           fi
-          ansible-playbook "$playbook" -e "ikatodon_version=$VERSION"
+          ansible-playbook deploy.yml "${check[@]}" -e "ikatodon_version=$VERSION"
 
       - name: Remove SSH key
         if: always()

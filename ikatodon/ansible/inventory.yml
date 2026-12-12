@@ -1,22 +1,17 @@
-# Web サーバー 2 台。IP はパブリックリポジトリに書かず、ワークフローが Environment の secrets から
-# 環境変数で渡す。ログに出るのは node1 / node2 という名前だけ。
-#
-# DEPLOY_HOST_n はグローバル IP にする。Cloudflare のコネクタの origin_ip と照合して、
-# どのノードのトンネルが生きているかを判断するため。
+# Web サーバーの IP はここにも secrets にも書かない。deploy.yml の最初で、Cloudflare のトンネル
+# ikatodon-web につながっているコネクタの origin_ip から見つけ、node1 / node2 として web グループに
+# 加える（IP の小さい順）。ログに出るのは node1 / node2 という名前だけ。
 all:
   vars:
-    # Cloudflare API（読み取り専用のトークン）。トンネルのコネクタの状態を見るためだけに使う
+    # Cloudflare API（Cloudflare Tunnel の Read だけのトークン）。アカウント ID とトンネル ID は
+    # このトークンとトンネル名から API で引く
     cf_api_token: "{{ lookup('ansible.builtin.env', 'CLOUDFLARE_API_TOKEN') }}"
-    cf_account_id: "{{ lookup('ansible.builtin.env', 'CLOUDFLARE_ACCOUNT_ID') }}"
-    cf_tunnel_id: "{{ lookup('ansible.builtin.env', 'CLOUDFLARE_TUNNEL_ID') }}"
+    cf_tunnel_name: ikatodon-web
+    cf_account_id: "{{ hostvars['localhost'].cf_found_account_id }}"
+    cf_tunnel_id: "{{ hostvars['localhost'].cf_found_tunnel_id }}"
     site_url: https://ika.queloud.net
   children:
     web:
-      hosts:
-        node1:
-          ansible_host: "{{ lookup('ansible.builtin.env', 'DEPLOY_HOST_1') }}"
-        node2:
-          ansible_host: "{{ lookup('ansible.builtin.env', 'DEPLOY_HOST_2') }}"
       vars:
         ansible_user: mastodon
         deploy_home: /home/mastodon
