@@ -11,43 +11,51 @@
 # ---------------------------------------------------------------------------
 # 0. Ansible 用の Python を用意する
 #
-# Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えないため、python-build-standalone の
-# Python 3.12 を {{ deploy_python_dir }} に置く。OS の Python や apt には触らない。
+# Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えない。ホストには Python を入れず、
+# Ansible のモジュールを使い捨てのコンテナ（docker run --rm）の中の Python で実行する。
+#
+# モジュールはコンテナの中で動くので、中から呼ぶ docker compose と git もイメージに入れる。
+# ホストの Docker は docker.sock 経由で操作する。compose の相対パスはホストの Docker が
+# 解決するため、$HOME を同じパスでマウントする。
+#
 # まだ Python が無いので、Python 不要の raw（SSH でコマンドを流すだけ）で実行する。
 # ---------------------------------------------------------------------------
 - name: Ansible 用の Python を用意する
   hosts: web
   gather_facts: false
-  vars:
-    # https://github.com/astral-sh/python-build-standalone/releases
-    python_release: '20261026'
-    python_minor: '3.12'
   tasks:
-    - name: Python が無ければ入れる
+    - name: イメージとラッパーを置く
       ansible.builtin.raw: |
         set -eu
-        dest='{{ deploy_python_dir }}'
-        if [ -x "$dest/bin/python3" ]; then echo present; exit 0; fi
+        dir="$HOME/.ikatodon"
+        mkdir -p "$dir/image"
 
-        base='https://github.com/astral-sh/python-build-standalone/releases/download/{{ python_release }}'
-        tmp="$(mktemp -d)"
-        trap 'rm -rf "$tmp"' EXIT
+        # docker CLI 27 は Docker API 1.24 以降のデーモンと話せる（ホストの Docker が古くても動く）
+        cat > "$dir/image/Dockerfile" <<'DOCKERFILE'
+        FROM docker:27-cli
+        RUN apk add --no-cache python3 git openssh-client
+        DOCKERFILE
+        docker build --quiet --tag ikatodon-ansible-python "$dir/image" > /dev/null
 
-        # 同じリリースの SHA256SUMS で検証する
-        curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
-        pattern=' cpython-{{ python_minor | regex_escape }}\.[0-9]+\+{{ python_release }}'
-        pattern="$pattern"'-x86_64-unknown-linux-gnu-install_only\.tar\.gz$'
-        line="$(grep -E "$pattern" "$tmp/SHA256SUMS")"
-        file="${line##* }"
-        curl -fsSL -o "$tmp/$file" "$base/$(printf '%s' "$file" | sed 's/+/%2B/')"
-        (cd "$tmp" && printf '%s\n' "$line" | sha256sum -c -)
-
-        mkdir -p "$tmp/python" "$(dirname "$dest")"
-        tar -xzf "$tmp/$file" -C "$tmp/python" --strip-components=1
-        mv "$tmp/python" "$dest"
-        "$dest/bin/python3" --version
-      register: python_bootstrap
-      changed_when: "'present' not in python_bootstrap.stdout"
+        cat > "$dir/python-in-docker" <<'WRAPPER'
+        #!/bin/sh
+        # Ansible のモジュールを使い捨てのコンテナの中の Python で実行する。
+        # ikatodon/ansible/deploy.yml が置くファイル。手で編集しない。
+        exec docker run --rm -i \
+          --user "$(id -u):$(id -g)" \
+          --group-add "$(stat -c %g /var/run/docker.sock)" \
+          --network host \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -v /etc/passwd:/etc/passwd:ro \
+          -v /etc/group:/etc/group:ro \
+          -v "$HOME:$HOME" \
+          -e HOME \
+          -w "$HOME" \
+          ikatodon-ansible-python python3 "$@"
+        WRAPPER
+        chmod 755 "$dir/python-in-docker"
+      # 毎回同じ内容を書き、イメージもキャッシュから作り直すだけなので、変更として数えない
+      changed_when: false
 
 # ---------------------------------------------------------------------------
 # 1. 始める前の確認（何も変更しない）
