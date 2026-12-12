@@ -23,8 +23,11 @@ all:
         live_dir: '{{ deploy_home }}/live'
         tunnel_dir: '{{ deploy_home }}/ikatodon-web'
         # Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えない。
-        # deploy.yml の最初の play で、ここに Python 3.12 を置く
-        deploy_python_dir: '{{ deploy_home }}/.ikatodon/python'
+        # deploy.yml の最初の play で、ここに Python を置く。上げるときは次の 2 行を書き換える
+        # https://github.com/astral-sh/python-build-standalone/releases
+        python_release: '20261026'
+        python_minor: '3.12'
+        deploy_python_dir: '{{ deploy_home }}/.ikatodon/python-{{ python_release }}'
         ansible_python_interpreter: '{{ deploy_python_dir }}/bin/python3'
     local:
       hosts:
