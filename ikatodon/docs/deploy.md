@@ -63,6 +63,7 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
 
 ## 共通の方針
 
+- Ansible のモジュールを動かす Python もホストに入れず、コンテナで動かす（`ikatodon/ansible/python-in-docker`）。言語のランタイムはホストに入れない方針で、Ruby や Node.js もホストには無い。ホストに置くものは増やさず、ラッパーはリポジトリと一緒に `~/live` に届く
 - GitHub-hosted runner から Web サーバーへ直接 SSH する。Web サーバーは SSH（22）だけを受け付けている
   - Tunnel 経由の SSH は使わない。デプロイ中はそのノードのトンネルを止めるので切れるうえ、2 台が同じトンネルにつながっているため、1 つのホスト名で特定のノードを狙えない
   - セルフホストランナーは使わない（パブリックリポジトリのため。`infrastructure.md` 5 節）

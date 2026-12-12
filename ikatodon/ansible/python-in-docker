@@ -3,9 +3,9 @@
 # Ansible のモジュールを、使い捨てのコンテナの中の Python で実行するためのラッパー。
 # inventory.yml の ansible_python_interpreter がこのファイル（サーバー上の ~/live の中）を指す。
 #
-# Ubuntu 18.04 の Python 3.6 は ansible-core 2.17 以降で使えないため、ホストに Python を入れずに
-# Docker 公式の Python イメージで実行する。モジュールはコンテナの中で動くので、中から使うものを
-# マウントする。
+# 言語のランタイムはホストに入れず、コンテナで動かす（Ruby や Node.js もホストには無い）。
+# Python も同じで、Docker 公式の Python イメージで実行する。モジュールはコンテナの中で動くので、
+# 中から使うものをマウントする。
 #   - ホストの docker CLI と compose プラグイン（ホストの Docker と同じバージョンのもの）
 #   - docker.sock（ホストの Docker を操作する）
 #   - $HOME を同じパスで（compose の相対パスはホストの Docker が解決するため）
