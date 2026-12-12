@@ -1,0 +1,138 @@
+name: DB backup
+
+# DB サーバーの PostgreSQL を毎日ダンプし、Cloudflare R2 に置く。方式と前提は ikatodon/docs/backup.md を参照。
+#
+# このワークフローは起動役だけ。DB サーバーへ SSH すると、authorized_keys の強制コマンドが
+# pg_dump → age（公開鍵で暗号化）→ rclone で R2 へ直接ストリームする。ダンプはこの runner を通らない。
+#
+# このリポジトリはパブリックで、Actions のログは誰でも読める。DB サーバーの IP と R2 のアカウント ID は
+# secrets から読み、ログに出さない。artifact は上げない。
+
+on:
+  schedule:
+    # 毎日 04:30 JST（19:30 UTC）。GitHub の schedule は混んでいると数十分遅れることがある
+    - cron: "30 19 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ikatodon-db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    # フォークでは動かさない
+    if: github.repository == 'koba-lab/mastodon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    # 承認なし・ikatodon ブランチ限定の Environment。毎日の実行を承認待ちで止めないため production とは分ける
+    environment: backup
+    env:
+      BUCKET: ikatodon-db-backup
+      SSH_USER: mastodon
+      R2_ACCOUNT_ID: ${{ secrets.BACKUP_R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    steps:
+      - name: Set up SSH
+        env:
+          BACKUP_SSH_KEY: ${{ secrets.BACKUP_SSH_KEY }}
+          BACKUP_KNOWN_HOSTS: ${{ secrets.BACKUP_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$BACKUP_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          # known_hosts は「IP 鍵の種類 鍵」の 1 行。接続先の IP はその先頭から取り、別の secret に持たない
+          printf '%s\n' "$BACKUP_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          host=$(awk 'NR == 1 { print $1 }' ~/.ssh/known_hosts)
+          echo "::add-mask::$host"
+          echo "DB_HOST=$host" >> "$GITHUB_ENV"
+          cat > ~/.ssh/config <<'EOF'
+          Host *
+            BatchMode yes
+            StrictHostKeyChecking yes
+            ConnectTimeout 15
+            ServerAliveInterval 30
+            ServerAliveCountMax 4
+          EOF
+
+      # DB サーバーに渡すのは、このダンプ 1 つにだけ書き込める 3 時間限りの認証情報。
+      # 長期の R2 トークン（secrets）は runner の外に出さない。
+      # R2 の一時認証情報をローカルで署名して作る（https://developers.cloudflare.com/r2/api/s3/temporary-credentials/）
+      - name: Issue upload credentials
+        run: |
+          object=ikatodon-db-$(date -u +%Y%m%dT%H%M%SZ).dump.age
+          echo "OBJECT=$object" >> "$GITHUB_ENV"
+
+          b64url() { basenc --base64url -w0 | tr -d '='; }
+          now=$(date +%s)
+          header=$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | b64url)
+          # rclone rcat のマルチパートアップロードに要る操作だけ。読み出し・一覧・削除はできない
+          payload=$(jq -cn \
+            --arg bucket "$BUCKET" --arg object "$object" \
+            --arg sub "$R2_ACCOUNT_ID" --arg iss "$R2_ACCESS_KEY_ID" --arg aud "$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
+            --argjson iat "$now" --argjson exp "$((now + 3 * 3600))" \
+            '{
+              bucket: $bucket,
+              actions: ["PutObject", "HeadObject", "CreateMultipartUpload", "UploadPart", "CompleteMultipartUpload", "AbortMultipartUpload"],
+              paths: {prefixPaths: [], objectPaths: [$object]},
+              sub: $sub, iss: $iss, aud: $aud, iat: $iat, exp: $exp
+            }' | b64url)
+          signature=$(printf '%s.%s' "$header" "$payload" |
+            openssl dgst -sha256 -mac HMAC -macopt "key:$R2_SECRET_ACCESS_KEY" -binary | b64url)
+          jwt="$header.$payload.$signature"
+
+          secret=$(printf '%s' "$jwt" | sha256sum | cut -d ' ' -f 1)
+          token=$(printf 'jwt/%s' "$jwt" | base64 -w0)
+          echo "::add-mask::$secret"
+          echo "::add-mask::$token"
+          echo "UPLOAD_SECRET=$secret" >> "$GITHUB_ENV"
+          echo "UPLOAD_TOKEN=$token" >> "$GITHUB_ENV"
+          echo "保存先: $BUCKET/$object（認証情報の期限: $(date -u -d "@$((now + 3 * 3600))" '+%H:%M UTC')）"
+
+      # 強制コマンドが標準入力から 5 行を読む（ikatodon/docs/backup.md の「強制コマンド」）。
+      # ログには pg_dump -v の進み具合と、rclone の転送量（30 秒ごと）が出る
+      - name: Dump and upload
+        run: |
+          set +e
+          printf '%s\n' \
+            "$R2_ACCESS_KEY_ID" "$UPLOAD_SECRET" "$UPLOAD_TOKEN" \
+            "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" "$BUCKET/$OBJECT" |
+            ssh -T "$SSH_USER@$DB_HOST"
+          code=$?
+          set -e
+          echo "終了コード: $code（$((SECONDS / 60)) 分 $((SECONDS % 60)) 秒）"
+          exit "$code"
+
+      # 全段が成功したときだけ、目印の .ok を置く。.ok の無いダンプは途中で切れている可能性があるので使わない
+      - name: Mark as complete
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 が受け付けないチェックサムを AWS CLI が付けないようにする
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          endpoint=https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com
+          size=$(aws s3api head-object --endpoint-url "$endpoint" --bucket "$BUCKET" --key "$OBJECT" --query ContentLength --output text)
+          if [ "$size" -le 0 ]; then
+            echo "::error::$OBJECT が空"
+            exit 1
+          fi
+          jq -n --arg object "$OBJECT" --argjson size "$size" --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{object: $object, size: $size, run: $run}' > "$RUNNER_TEMP/ok.json"
+          aws s3api put-object --endpoint-url "$endpoint" --bucket "$BUCKET" --key "$OBJECT.ok" \
+            --body "$RUNNER_TEMP/ok.json" --content-type application/json > /dev/null
+          human=$(numfmt --to=iec-i --suffix=B "$size")
+          echo "完了: $BUCKET/$OBJECT（$human）"
+          echo "### バックアップ: \`$OBJECT\`（$human）" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519
