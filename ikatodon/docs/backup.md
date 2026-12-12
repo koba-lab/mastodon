@@ -70,10 +70,10 @@ rclone は大きさの分からない入力を 32 MiB ずつ送るので、1 つ
 `authorized_keys` に足す 1 行。`AGE_PUBLIC_KEY` と `SSH_PUBLIC_KEY` はセットアップの手順 3 で置き換える。
 
 ```text
-restrict,command="set -euo pipefail; IFS= read -r key; IFS= read -r secret; IFS= read -r token; IFS= read -r endpoint; IFS= read -r object; [[ $endpoint =~ ^https://[0-9a-f]{32}\.r2\.cloudflarestorage\.com$ && $object =~ ^[a-z0-9-]+/[A-Za-z0-9._-]+$ ]]; db=$(docker ps -q -f label=com.docker.compose.service=postgres16); [[ -n $db ]]; docker exec $db pg_dump -U mastodon -d mastodon_production -Fc -v </dev/null | docker run --rm -i --env-file <(printf 'RCLONE_CONFIG_R2_%s\n' TYPE=s3 PROVIDER=Cloudflare NO_CHECK_BUCKET=true ACCESS_KEY_ID=$key SECRET_ACCESS_KEY=$secret SESSION_TOKEN=$token ENDPOINT=$endpoint) --entrypoint sh rclone/rclone:1.76.1 -c 'set -o pipefail; apk add -q --no-cache age >&2 && age -r AGE_PUBLIC_KEY | rclone rcat --s3-chunk-size 32M --stats 30s --stats-log-level NOTICE --stats-one-line r2:$1' sh $object" SSH_PUBLIC_KEY
+restrict,command="set -euo pipefail; IFS= read -r key; IFS= read -r secret; IFS= read -r token; IFS= read -r endpoint; IFS= read -r object; [[ $key$secret$token =~ ^[A-Za-z0-9+/=]+$ && $endpoint =~ ^https://[0-9a-f]{32}\.r2\.cloudflarestorage\.com$ && $object =~ ^[a-z0-9-]+/[A-Za-z0-9._-]+$ ]]; db=$(docker ps -q -f label=com.docker.compose.service=postgres16); [[ -n $db ]]; docker exec $db pg_dump -U mastodon -d mastodon_production -Fc -v </dev/null | docker run --rm -i --env-file <(printf 'RCLONE_CONFIG_R2_%s\n' TYPE=s3 PROVIDER=Cloudflare NO_CHECK_BUCKET=true ACCESS_KEY_ID=$key SECRET_ACCESS_KEY=$secret SESSION_TOKEN=$token ENDPOINT=$endpoint) --entrypoint sh rclone/rclone:1.76.1 -c 'set -o pipefail; apk add -q --no-cache age >&2 && age -r AGE_PUBLIC_KEY | rclone rcat --s3-chunk-size 32M --stats 30s --stats-log-level NOTICE --stats-one-line r2:$1' sh $object" SSH_PUBLIC_KEY
 ```
 
-標準入力から 5 行（R2 のアクセスキー ID、一時シークレット、セッショントークン、エンドポイント、`バケット/オブジェクト名`）を読み、形を確かめてから流す。ログインシェルが bash であることが前提（`[[ ]]`、`<( )`、`pipefail` を使う）。
+標準入力から 5 行（R2 のアクセスキー ID、一時シークレット、セッショントークン、エンドポイント、`バケット/オブジェクト名`）を読み、形を確かめてから流す。認証情報は英数字と `+/=` だけを通す（空白を通すと、rclone の設定を 1 行余分に差し込めてしまうため）。ログインシェルが bash であることが前提（`[[ ]]`、`<( )`、`pipefail` を使う）。
 
 - `restrict`: ポート転送・エージェント転送・pty などをすべて禁止する（`no-port-forwarding,no-pty` を含む）。SSH で送られたコマンドは無視され、この command= だけが動く
 - `docker exec` の標準入力は `/dev/null` にする。SSH の標準入力をダンプ側が読まないように
@@ -125,7 +125,7 @@ ssh_key='ssh-ed25519 AAAA... ikatodon-db-backup-gha' # 手順 2 の ikatodon-db-
 
 ```bash
 sed -e "s|AGE_PUBLIC_KEY|$age_key|" -e "s|SSH_PUBLIC_KEY|$ssh_key|" >> ~/.ssh/authorized_keys <<'LINE'
-restrict,command="set -euo pipefail; IFS= read -r key; IFS= read -r secret; IFS= read -r token; IFS= read -r endpoint; IFS= read -r object; [[ $endpoint =~ ^https://[0-9a-f]{32}\.r2\.cloudflarestorage\.com$ && $object =~ ^[a-z0-9-]+/[A-Za-z0-9._-]+$ ]]; db=$(docker ps -q -f label=com.docker.compose.service=postgres16); [[ -n $db ]]; docker exec $db pg_dump -U mastodon -d mastodon_production -Fc -v </dev/null | docker run --rm -i --env-file <(printf 'RCLONE_CONFIG_R2_%s\n' TYPE=s3 PROVIDER=Cloudflare NO_CHECK_BUCKET=true ACCESS_KEY_ID=$key SECRET_ACCESS_KEY=$secret SESSION_TOKEN=$token ENDPOINT=$endpoint) --entrypoint sh rclone/rclone:1.76.1 -c 'set -o pipefail; apk add -q --no-cache age >&2 && age -r AGE_PUBLIC_KEY | rclone rcat --s3-chunk-size 32M --stats 30s --stats-log-level NOTICE --stats-one-line r2:$1' sh $object" SSH_PUBLIC_KEY
+restrict,command="set -euo pipefail; IFS= read -r key; IFS= read -r secret; IFS= read -r token; IFS= read -r endpoint; IFS= read -r object; [[ $key$secret$token =~ ^[A-Za-z0-9+/=]+$ && $endpoint =~ ^https://[0-9a-f]{32}\.r2\.cloudflarestorage\.com$ && $object =~ ^[a-z0-9-]+/[A-Za-z0-9._-]+$ ]]; db=$(docker ps -q -f label=com.docker.compose.service=postgres16); [[ -n $db ]]; docker exec $db pg_dump -U mastodon -d mastodon_production -Fc -v </dev/null | docker run --rm -i --env-file <(printf 'RCLONE_CONFIG_R2_%s\n' TYPE=s3 PROVIDER=Cloudflare NO_CHECK_BUCKET=true ACCESS_KEY_ID=$key SECRET_ACCESS_KEY=$secret SESSION_TOKEN=$token ENDPOINT=$endpoint) --entrypoint sh rclone/rclone:1.76.1 -c 'set -o pipefail; apk add -q --no-cache age >&2 && age -r AGE_PUBLIC_KEY | rclone rcat --s3-chunk-size 32M --stats 30s --stats-log-level NOTICE --stats-one-line r2:$1' sh $object" SSH_PUBLIC_KEY
 LINE
 ```
 
