@@ -150,6 +150,14 @@
       register: cf_ssh_ips
       no_log: true
 
+    # 同じサーバーが IPv4 と IPv6 の両方でつないでいると、変換後に重複する。
+    # そのまま進むと「もう片方」も同じサーバーを指し、唯一のトンネルを止めてしまうので止める
+    - name: SSH の接続先が 2 台に分かれている
+      ansible.builtin.assert:
+        that: cf_ssh_ips.stdout_lines | unique | length == 2
+        fail_msg: 'IPv4 に戻した接続先が 2 台に分かれていない'
+        quiet: true
+
     - name: Web サーバーを node1 / node2 として加える
       ansible.builtin.add_host:
         name: '{{ item.1 }}'
