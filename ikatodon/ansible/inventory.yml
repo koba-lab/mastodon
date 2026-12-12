@@ -3,9 +3,9 @@
 # 加える（IP の小さい順）。ログに出るのは node1 / node2 という名前だけ。
 all:
   vars:
-    # Cloudflare API（Cloudflare Tunnel の Read だけのトークン）。アカウント ID とトンネル ID は
+    # Cloudflare API（Cloudflare One Connector: cloudflared の Read だけのトークン）。アカウント ID とトンネル ID は
     # このトークンとトンネル名から API で引く
-    cf_api_token: "{{ lookup('ansible.builtin.env', 'CLOUDFLARE_API_TOKEN') }}"
+    cf_api_token: "{{ lookup('ansible.builtin.env', 'DEPLOY_CLOUDFLARE_TOKEN') }}"
     cf_tunnel_name: ikatodon-web
     cf_account_id: "{{ hostvars['localhost'].cf_found_account_id }}"
     cf_tunnel_id: "{{ hostvars['localhost'].cf_found_tunnel_id }}"

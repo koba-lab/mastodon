@@ -75,10 +75,10 @@ jobs:
       # 伏せられるよう、先にここで同じ API を引き、見つかった IP をすべてマスクに登録しておく
       - name: Mask the web server IPs
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEPLOY_CLOUDFLARE_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_TOKEN }}
         run: |
           set -euo pipefail
-          cf() { curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/$1"; }
+          cf() { curl -fsS -H "Authorization: Bearer $DEPLOY_CLOUDFLARE_TOKEN" "https://api.cloudflare.com/client/v4/$1"; }
           account=$(cf accounts | jq -r '.result[0].id')
           echo "::add-mask::$account"
           tunnel=$(cf "accounts/$account/cfd_tunnel?name=ikatodon-web&is_deleted=false" | jq -r '.result[0].id')
@@ -91,7 +91,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEPLOY_CLOUDFLARE_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_TOKEN }}
           GHCR_TOKEN: ${{ github.token }}
           ANSIBLE_FORCE_COLOR: 'true'
         run: |

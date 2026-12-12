@@ -4,7 +4,7 @@
 #   ansible-playbook deploy.yml -e ikatodon_version=v5.0.2 --check   # dry run
 #
 # GitHub Actions の「Deploy」ワークフローから実行する。手で実行する場合も、環境変数
-# CLOUDFLARE_API_TOKEN を同じように渡す。
+# DEPLOY_CLOUDFLARE_TOKEN を同じように渡す。
 #
 # dry run（--check）では本番と同じ流れを最後まで通すが、ホストのソースとコンテナには触らない。
 #   - 実際にやる: SSH、Cloudflare・health の確認、Python イメージの pull、モジュールの実行

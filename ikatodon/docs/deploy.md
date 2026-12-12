@@ -106,7 +106,7 @@ awk '{print "*", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
 
 ### 2. Cloudflare の API トークンを作る
 
-Cloudflare のダッシュボードの **アカウント設定 → Access management → アカウント API トークン** で、権限が **アカウント全体 → Argo Tunnel (Legacy) → Read** だけのトークンを作る（画面上の名前は古いままだが、Cloudflare Tunnel の読み取り権限）。アカウント ID とトンネル ID はこのトークンとトンネル名から引くので、別に登録しない。ikatodon-web に同じ権限のトークンがあれば、その値を使ってよい。
+Cloudflare のダッシュボードの **アカウント設定 → Access management → アカウント API トークン** で、権限が **アカウント全体 → Cloudflare One Connector: cloudflared → Read** だけのトークンを作る（検索欄に `cloudflared` と入れると出る）。アカウント ID とトンネル ID はこのトークンとトンネル名から引くので、別に登録しない。
 
 ### 3. Environment と secrets を作る（ブラウザ）
 
@@ -117,11 +117,11 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
 
 **Environment secrets** に登録する。
 
-| 名前                   | 値                                              |
-| ---------------------- | ----------------------------------------------- |
-| `DEPLOY_SSH_KEY`       | 秘密鍵 `ikatodon-deploy-gha` の中身             |
-| `DEPLOY_KNOWN_HOSTS`   | 手順 1 の `awk` の出力を 2 台分、2 行にしたもの |
-| `CLOUDFLARE_API_TOKEN` | 手順 2 のトークン                               |
+| 名前                      | 値                                              |
+| ------------------------- | ----------------------------------------------- |
+| `DEPLOY_SSH_KEY`          | 秘密鍵 `ikatodon-deploy-gha` の中身             |
+| `DEPLOY_KNOWN_HOSTS`      | 手順 1 の `awk` の出力を 2 台分、2 行にしたもの |
+| `DEPLOY_CLOUDFLARE_TOKEN` | 手順 2 のトークン                               |
 
 ### 4. 実行する（ブラウザ）
 
