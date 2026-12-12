@@ -493,7 +493,9 @@ migration を「1台目だけ新しい」状態で実行してしまっている
 
 GitHub Actions によるデプロイ自動化（`releases/` + `current` 方式、ロールバック、検証の
 分担など）の検討中の詳細は [`infrastructure/deploy-design.md`](infrastructure/deploy-design.md)
-を参照してください。ssh 経路が実際に通るかどうかは未確認です（10節参照）。セルフホスト
+を参照してください。ssh 経路が実際に通るかどうかは未確認です（10節参照）。
+2026-12-12 に、GitHub Actions から Ansible で 1 台ずつ入れ替える方式に決めました
+（比べた案と理由は [`deploy.md`](deploy.md)）。セルフホスト
 ランナーは採用しない方針です（このフォークはパブリックリポジトリで、フォークからの PR で
 任意コードがサーバー上で実行され得るため）。
 
