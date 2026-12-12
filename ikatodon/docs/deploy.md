@@ -125,7 +125,7 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
 
 ### 4. 実行する（ブラウザ）
 
-**Actions → Deploy → Run workflow**（ブランチは `ikatodon`）でタグを入れ、**Review deployments** で承認する。
+**Actions → Deploy → Run workflow**（ブランチは `ikatodon`）で実行し、**Review deployments** で承認する。デプロイするバージョンは入力せず、`ikatodon` ブランチの `docker-compose.yml` のタグを使う（web・streaming・sidekiq のタグがそろっていなければ止まる）。承認の前に、実行画面の `version` ジョブにデプロイするバージョンが出るので、それを確かめてから承認する。
 
 `dry_run` は既定でオンになっている。オンのときは `deploy.yml` を `--check` で最後まで通す。
 
@@ -138,6 +138,6 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
 初めて使うときは、次の順に試す。
 
 0. 2 台とも手で `git -C ~/live pull origin ikatodon` する（ラッパー `python-in-docker` をホストに届けるため。初回だけ）
-1. `dry_run` オンで、今の本番のバージョンを指定する
-2. `dry_run` オフで、今の本番のバージョンを指定する。イメージが同じなのでコンテナは入れ替わらず、トンネルを 1 台ずつ止めて戻す流れだけが通る
+1. `dry_run` オンで実行する（`ikatodon` ブランチが今の本番のバージョンを指している状態で）
+2. `dry_run` オフで、同じ状態のまま実行する。イメージが同じなのでコンテナは入れ替わらず、トンネルを 1 台ずつ止めて戻す流れだけが通る
 3. 新しいバージョンで本番のデプロイ

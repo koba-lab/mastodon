@@ -9,11 +9,8 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    # デプロイするバージョンは入力させず、ikatodon ブランチの docker-compose.yml から読む
     inputs:
-      version:
-        description: デプロイするタグ（例 v5.0.2）。ikatodon ブランチの docker-compose.yml と一致していること
-        required: true
-        type: string
       dry_run:
         description: dry run（--check）。本番と同じ流れを通すが、git pull・compose pull・migration はせず、コンテナとトンネルには触らない
         required: false
@@ -30,7 +27,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 承認待ちの前に走る。デプロイするバージョンを実行画面に出し、承認する前に確かめられるようにする
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - name: Check the branch
+        if: github.ref != 'refs/heads/ikatodon'
+        run: |
+          echo "::error::ikatodon ブランチから実行する"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: docker-compose.yml
+          sparse-checkout-cone-mode: false
+
+      # ghcr.io/koba-lab/ikatodon* を使うサービス（web・streaming・sidekiq）のタグがすべて同じであること
+      - name: Read the version from docker-compose.yml
+        id: read
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # yq は runner に入っている mikefarah/yq
+          tags=$(yq '.services[].image' docker-compose.yml | { grep -E '^ghcr\.io/koba-lab/ikatodon(-streaming)?:' || true; } | sed 's/^.*://' | sort -u)
+          if [ "$(printf '%s\n' "$tags" | grep -c .)" -ne 1 ]; then
+            echo "::error::docker-compose.yml の ikatodon イメージのタグがそろっていない: $(echo $tags)"
+            exit 1
+          fi
+          if ! [[ "$tags" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::タグが vX.Y.Z の形ではない: $tags"
+            exit 1
+          fi
+          echo "version=$tags" >> "$GITHUB_OUTPUT"
+          mode=本番; [ "$DRY_RUN" = true ] && mode="dry run"
+          echo "::notice::デプロイするバージョン: $tags（$mode）"
+          echo "### デプロイするバージョン: \`$tags\`（$mode）" >> "$GITHUB_STEP_SUMMARY"
+
   deploy:
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # 承認付きの Environment（ikatodon ブランチ限定）。承認されるまで secrets はジョブに渡らない
@@ -44,15 +83,6 @@ jobs:
           persist-credentials: false
           # 直下のファイル（docker-compose.yml）も一緒に取れる（cone モード）
           sparse-checkout: ikatodon/ansible
-
-      - name: Check the version input
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::version は vX.Y.Z の形で指定する"
-            exit 1
-          fi
 
       - name: Install Ansible
         run: |
@@ -91,7 +121,7 @@ jobs:
 
       - name: Deploy
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           DEPLOY_CLOUDFLARE_TOKEN: ${{ secrets.DEPLOY_CLOUDFLARE_TOKEN }}
           GHCR_TOKEN: ${{ github.token }}
