@@ -76,7 +76,7 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
 ```
 ① 承認
 ② preflight     サイトの health、ghcr にタグがあるか、Cloudflare のコネクタ 2 台から Web サーバーを見つける
-③ 準備          両ノードで git pull と compose pull（まだ入れ替えない）
+③ 準備          両ノードで git pull と compose pull（まだ入れ替えない）。ghcr へはワークフローの GITHUB_TOKEN でログインし、pull 後にログアウトする
 ④ pre-migrate   1 台で 1 回（未適用が無ければ何もしない）
 ⑤ node1         トンネル停止 → up -d → healthy → トンネル起動 → コネクタ 2 台に戻ったか確認
 ⑥ node2         同じ
