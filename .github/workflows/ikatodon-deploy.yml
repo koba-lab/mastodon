@@ -246,6 +246,8 @@ jobs:
 
       # git pull と compose pull はまだ入れ替えない（動いているコンテナには影響しない）
       - name: Prepare
+        env:
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           for i in 1 2; do
             ip_var=NODE${i}_SSH
@@ -269,7 +271,10 @@ jobs:
                   exit 1
                 fi
               done
-              on "$ip" 'cd ~/live && docker compose pull --quiet'
+              # 非公開パッケージを pull するため、ワークフローの GITHUB_TOKEN（packages: read）でログインする。
+              # トークンは ssh の標準入力で渡し、pull の成否にかかわらずログアウトしてノードに残さない
+              printf '%s' "$GHCR_TOKEN" | on "$ip" 'docker login ghcr.io -u github-actions --password-stdin > /dev/null &&
+                { cd ~/live && docker compose pull --quiet; rc=$?; docker logout ghcr.io > /dev/null; exit $rc; }'
             fi
             echo "::endgroup::"
           done
