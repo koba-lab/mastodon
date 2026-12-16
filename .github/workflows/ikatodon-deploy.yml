@@ -199,7 +199,9 @@ jobs:
           echo "CF_TUNNEL_ID=$tunnel" >> "$GITHUB_ENV"
           export CF_ACCOUNT_ID=$account CF_TUNNEL_ID=$tunnel
 
-          mapfile -t ips < <(origin_ips)
+          # プロセス置換では origin_ips の失敗が伝わらないので、いったん変数に受ける
+          found=$(origin_ips)
+          mapfile -t ips <<<"$found"
           for ip in "${ips[@]}"; do echo "::add-mask::$ip"; done
           if [ "${#ips[@]}" -ne 2 ]; then
             echo "::error::トンネルにつながっている Web サーバーが 2 台ではない（${#ips[@]} 台）。片方だけの状態では始めない"
