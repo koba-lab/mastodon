@@ -105,13 +105,29 @@ jobs:
           # Cloudflare API（cloudflared の Read だけのトークン）
           cf() { curl -fsS -H "Authorization: Bearer $DEPLOY_CLOUDFLARE_TOKEN" "https://api.cloudflare.com/client/v4/$1"; }
 
-          # トンネルに今つながっているコネクタの origin_ip（再接続待ちの接続は数えない）
+          # トンネルに今つながっている Web サーバーの IPv4（再接続待ちの接続は数えない）。
+          # cloudflared は 1 台から複数の接続を張り、接続ごとに IPv4 と IPv6 が混ざることがある。
+          # runner は IPv6 を使えないので、IPv4 にそろえてから重複を除き、1 台 1 行にする。
+          # ConoHa VPS の IPv6 は末尾 4 つに IPv4 をそのまま書いた形（2400:...:192:0:2:10 → 192.0.2.10、
+          # 例示用アドレス）。C 案にしたら見直す
           origin_ips() {
             cf "accounts/$CF_ACCOUNT_ID/cfd_tunnel/$CF_TUNNEL_ID/connections" |
-              jq -er '[.result[].conns[] | select(.is_pending_reconnect == false) | .origin_ip] | unique | .[]'
+              jq -er '[.result[].conns[] | select(.is_pending_reconnect == false) | .origin_ip] | unique | .[]' |
+              python3 -c '
+          import ipaddress, sys
+          for line in sys.stdin:
+              ip = ipaddress.ip_address(line.strip())
+              if ip.version == 4:
+                  print(ip)
+                  continue
+              octets = [g.lstrip("0") or "0" for g in ip.exploded.split(":")[-4:]]
+              if not all(o.isdigit() and int(o) <= 255 for o in octets):
+                  sys.exit("origin_ip から IPv4 を求められない")
+              print(".".join(octets))
+          ' | sort -u
           }
 
-          # origin_ip にその IP のコネクタがあるか
+          # その IP の Web サーバーがトンネルにつながっているか
           # grep -q は途中で読むのをやめ、pipefail で失敗扱いになるので使わない
           connected() { origin_ips | grep -xF "$1" > /dev/null; }
 
@@ -183,40 +199,16 @@ jobs:
           echo "CF_TUNNEL_ID=$tunnel" >> "$GITHUB_ENV"
           export CF_ACCOUNT_ID=$account CF_TUNNEL_ID=$tunnel
 
-          mapfile -t origins < <(origin_ips)
-          for ip in "${origins[@]}"; do echo "::add-mask::$ip"; done
-          if [ "${#origins[@]}" -ne 2 ]; then
-            echo "::error::トンネルにつながっている Web サーバーが 2 台ではない（${#origins[@]} 台）。片方だけの状態では始めない"
-            exit 1
-          fi
-
-          # cloudflared は IPv6 で Cloudflare につなぐことがあり、そのとき origin_ip は IPv6 になる。
-          # runner は IPv6 を使えないので IPv4 に戻す。ConoHa VPS の IPv6 は末尾 4 つに IPv4 を
-          # そのまま書いた形（2400:...:192:0:2:10 → 192.0.2.10、例示用アドレス）。C 案にしたら見直す
-          mapfile -t ssh_ips < <(printf '%s\n' "${origins[@]}" | python3 -c '
-          import ipaddress, sys
-          for line in sys.stdin:
-              ip = ipaddress.ip_address(line.strip())
-              if ip.version == 4:
-                  print(ip)
-                  continue
-              octets = [g.lstrip("0") or "0" for g in ip.exploded.split(":")[-4:]]
-              if not all(o.isdigit() and int(o) <= 255 for o in octets):
-                  sys.exit("origin_ip から IPv4 を求められない")
-              print(".".join(octets))
-          ')
-          for ip in "${ssh_ips[@]}"; do echo "::add-mask::$ip"; done
-          # 同じサーバーが IPv4 と IPv6 の両方でつないでいると重複する。そのまま進むと
-          # 「もう片方」も同じサーバーを指し、唯一のトンネルを止めてしまうので止める
-          if [ "$(printf '%s\n' "${ssh_ips[@]}" | sort -u | wc -l)" -ne 2 ]; then
-            echo "::error::IPv4 に戻した接続先が 2 台に分かれていない"
+          mapfile -t ips < <(origin_ips)
+          for ip in "${ips[@]}"; do echo "::add-mask::$ip"; done
+          if [ "${#ips[@]}" -ne 2 ]; then
+            echo "::error::トンネルにつながっている Web サーバーが 2 台ではない（${#ips[@]} 台）。片方だけの状態では始めない"
             exit 1
           fi
 
           # ログに出すのは node1 / node2 という名前だけ
           for i in 1 2; do
-            echo "NODE${i}_SSH=${ssh_ips[$((i - 1))]}" >> "$GITHUB_ENV"
-            echo "NODE${i}_ORIGIN=${origins[$((i - 1))]}" >> "$GITHUB_ENV"
+            echo "NODE${i}_SSH=${ips[$((i - 1))]}" >> "$GITHUB_ENV"
           done
           echo "node1 / node2 を見つけた"
 
@@ -300,11 +292,10 @@ jobs:
           for i in 1 2; do
             other=$((3 - i))
             ip_var=NODE${i}_SSH; ip=${!ip_var}
-            origin_var=NODE${i}_ORIGIN; origin=${!origin_var}
-            other_var=NODE${other}_ORIGIN; other_origin=${!other_var}
+            other_var=NODE${other}_SSH; other_ip=${!other_var}
             echo "::group::node$i"
 
-            if ! connected "$other_origin"; then
+            if ! connected "$other_ip"; then
               echo "::error::node$other のトンネルがつながっていない。止めると全断するので進めない"
               exit 1
             fi
@@ -344,7 +335,7 @@ jobs:
             on "$ip" "cd ~/ikatodon-web && docker compose $flags up -d --pull never tunnel"
 
             echo "このノードのコネクタが Cloudflare に戻るまで待つ"
-            wait_connected "$origin" "node$i"
+            wait_connected "$ip" "node$i"
             echo "::endgroup::"
           done
 
@@ -359,8 +350,8 @@ jobs:
             echo "サイト $path: OK"
           done
           for i in 1 2; do
-            origin_var=NODE${i}_ORIGIN
-            connected "${!origin_var}" || { echo "::error::node$i のトンネルがつながっていない"; exit 1; }
+            ip_var=NODE${i}_SSH
+            connected "${!ip_var}" || { echo "::error::node$i のトンネルがつながっていない"; exit 1; }
             echo "node$i のトンネル: OK"
           done
           # about ページのソースコードリンクが新しいタグを指している。
