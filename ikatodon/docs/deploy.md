@@ -60,7 +60,8 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
 
 ## 共通の方針
 
-- ホストに置くものは増やさない。デプロイのためにホストへ入れるもの（エージェント、Python など）は無く、SSH で `git`・`docker compose`・`curl` を使うだけ
+- ホストに置くものは増やさない。デプロイのためにホストへ入れるもの（エージェント、Python など）は無く、SSH で `docker compose`・`curl` を使うだけ
+- ホストにソースは置かない。`~/live` にあるのは `docker-compose.yml` と `.env.production` だけで、`docker-compose.yml` はデプロイのたびにワークフローが `ikatodon` ブランチのものを送る。`.env.production` はホストにだけ置く
 - GitHub-hosted runner から Web サーバーへ直接 SSH する。Web サーバーは SSH（22）だけを受け付けている
   - Tunnel 経由の SSH は使わない。デプロイ中はそのノードのトンネルを止めるので切れるうえ、2 台が同じトンネルにつながっているため、1 つのホスト名で特定のノードを狙えない
   - セルフホストランナーは使わない（パブリックリポジトリのため。`infrastructure.md` 5 節）
@@ -76,7 +77,7 @@ Cloudflare Tunnel への移行（`infrastructure.md` 4.6 節）で、入れ替�
 ```
 ① 承認
 ② preflight     サイトの health、ghcr にタグがあるか、Cloudflare のコネクタ 2 台から Web サーバーを見つける
-③ 準備          両ノードで git pull と compose pull（まだ入れ替えない）。ghcr へはワークフローの GITHUB_TOKEN でログインし、pull 後にログアウトする
+③ 準備          両ノードへ docker-compose.yml を送り、compose pull（まだ入れ替えない）。ghcr へはワークフローの GITHUB_TOKEN でログインし、pull 後にログアウトする
 ④ pre-migrate   1 台で 1 回（未適用が無ければ何もしない）
 ⑤ node1         トンネル停止 → up -d → healthy → トンネル起動 → コネクタ 2 台に戻ったか確認
 ⑥ node2         同じ
@@ -127,11 +128,39 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
 
 `dry_run` は既定でオンになっている。オンのときも同じ step を最後まで通す。
 
-| 実際にやる                                                                     | やらない                              | 予測だけ                                                               |
-| ------------------------------------------------------------------------------ | ------------------------------------- | ---------------------------------------------------------------------- |
-| SSH、Cloudflare・health・ghcr の確認、ホストのソースが pull できる状態かの確認 | `git pull`、`compose pull`、migration | トンネルの停止・起動、コンテナの入れ替え（`docker compose --dry-run`） |
+| 実際にやる                                                                               | やらない                                               | 予測だけ                                                               |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
+| SSH、Cloudflare・health・ghcr の確認、ホストの `docker-compose.yml` と送るものの差分表示 | `docker-compose.yml` の送付、`compose pull`、migration | トンネルの停止・起動、コンテナの入れ替え（`docker compose --dry-run`） |
 
-ホストのソースとコンテナには触らない。入れ替えるときは `dry_run` を外す。
+ホストのファイルとコンテナには触らない。入れ替えるときは `dry_run` を外す。
+
+### 5. ホストのソースを片付ける（各サーバー、1 回だけ）
+
+`git pull` で更新していたころの `~/live` には、本体のソースが丸ごと残っている。`docker-compose.yml` を送る形のデプロイが一度成功し、`public/system` のマウントが外れてから片付ける。2 台とも、1 台ずつ行う。
+
+1. 残すべきファイルが `.env.production` と `docker-compose.yml` のほかに無いかを見る。`public/system` は使っていない（メディアはオブジェクトストレージ）。`docker-compose.override.yml` があれば中身を確かめる
+
+   ```bash
+   cd ~/live && git status --porcelain --ignored
+   ```
+
+2. 2 つだけを入れた `~/live` を作り直す。動いているコンテナには影響しない（compose のプロジェクト名はディレクトリ名の `live` のまま）
+
+   ```bash
+   cd ~
+   mv live live.old
+   mkdir live
+   cp -p live.old/.env.production live.old/docker-compose.yml live/
+   cd live && docker compose ps
+   ```
+
+   `docker compose ps` に web・sidekiq・streaming が出れば良い
+
+3. 次のデプロイ（`dry_run` オンで十分）が通ったら、古いほうを消す
+
+   ```bash
+   rm -rf ~/live.old
+   ```
 
 ### 反映を確かめる
 
