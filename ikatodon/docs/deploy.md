@@ -136,9 +136,9 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
 
 ### 5. ホストのソースを片付ける（各サーバー、1 回だけ）
 
-`git pull` で更新していたころの `~/live` には、本体のソースが丸ごと残っている。`docker-compose.yml` を送る形のデプロイが一度成功し、`public/system` のマウントが外れてから片付ける。2 台とも、1 台ずつ行う。
+`git pull` で更新していたころの `~/live` には、本体のソースが丸ごと残っている。`docker-compose.yml` を送る形のデプロイが一度成功し、`public/system` のマウントが外れてから片付ける。2 台とも、1 台ずつ行う。デプロイと DB バックアップのワークフローが動いていないときに行う（途中で `~/live` が一時的に空になるため）。
 
-1. 残すべきファイルが `.env.production` と `docker-compose.yml` のほかに無いかを見る。`public/system` は使っていない（メディアはオブジェクトストレージ）。`docker-compose.override.yml` があれば中身を確かめる
+1. 残すべきファイルが `.env.production` と `docker-compose.yml` のほかに無いかを見る。`public/system` は使っていない（メディアはオブジェクトストレージ）。`docker-compose.override.yml` があれば中身を確かめ、必要なら手順 2 の `cp` に含めて残す
 
    ```bash
    cd ~/live && git status --porcelain --ignored

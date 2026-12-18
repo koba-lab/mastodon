@@ -257,12 +257,18 @@ jobs:
             echo "::group::node$i"
             on "$ip" 'docker compose version'
             on "$ip" 'test -f ~/live/.env.production' || { echo "::error::node$i の ~/live に .env.production が無い"; exit 1; }
+            # メディアをホストにマウントしていないので、オブジェクトストレージを使う設定であること
+            on "$ip" 'grep -qx "S3_ENABLED=true" ~/live/.env.production' || { echo "::error::node$i の .env.production が S3_ENABLED=true ではない"; exit 1; }
             if [ "$DRY_RUN" = true ]; then
               # 送る代わりに、今の docker-compose.yml との差分を出す
               current=$(on "$ip" 'cat ~/live/docker-compose.yml')
-              if diff -u --label "node$i の docker-compose.yml" --label "送る docker-compose.yml" <(printf '%s\n' "$current") docker-compose.yml; then
-                echo "docker-compose.yml の差分なし"
-              fi
+              rc=0
+              diff -u --label "node$i の docker-compose.yml" --label "送る docker-compose.yml" <(printf '%s\n' "$current") docker-compose.yml || rc=$?
+              case $rc in
+                0) echo "docker-compose.yml の差分なし" ;;
+                1) ;;
+                *) echo "::error::node$i の docker-compose.yml と比べられない"; exit 1 ;;
+              esac
               echo "（dry run のため実行しない）docker-compose.yml の送付 / docker compose pull"
             else
               on "$ip" 'cat > ~/live/docker-compose.yml.tmp && mv ~/live/docker-compose.yml.tmp ~/live/docker-compose.yml' < docker-compose.yml
