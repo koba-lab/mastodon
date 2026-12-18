@@ -144,6 +144,12 @@ Cloudflare のダッシュボードの **アカウント設定 → Access manage
    cd ~/live && git status --porcelain --ignored
    ```
 
+   cron（`tootctl media remove` など）がホストのソースを直接使っていないことも見る。`docker compose run` で動かしているなら、`docker-compose.yml` と `.env.production` だけで動く
+
+   ```bash
+   crontab -l | grep live
+   ```
+
 2. 2 つだけを入れた `~/live` を作り直す。動いているコンテナには影響しない（compose のプロジェクト名はディレクトリ名の `live` のまま）
 
    ```bash
