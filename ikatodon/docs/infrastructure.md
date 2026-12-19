@@ -121,7 +121,7 @@ flowchart TB
 | Cloudflare                           | 本体もメディアも経由する。本体は 2026-11-22 から Cloudflare Tunnel（4.6節）                                                                                                                      | DNS 実測                       |
 | プライベート網                       | Web / DB / Redis が同じプライベート網（RFC1918）に載っている（具体的なレンジは意図的に省略）                                                                                                     | 設定ファイル実測               |
 | メディア                             | Backblaze B2（`S3_ENABLED=true`、`S3_ALIAS_HOST=files-ika.queloud.net`）                                                                                                                         | `.env.production` 実測         |
-| `public/system` のディスク上のデータ | オブジェクトストレージ移行前の**レガシー残骸**。参照されていない                                                                                                                                 | 聞き取り + `S3_ENABLED=true`   |
+| `public/system` のディスク上のデータ | オブジェクトストレージ移行前の**レガシー残骸**。参照されていない。`docker-compose.yml` でもマウントしていない                                                                                    | 聞き取り + `S3_ENABLED=true`   |
 | 静的ファイル配信                     | **アプリ（イメージ内）が配信できる**。Dockerfile が `RAILS_SERVE_STATIC_FILES="true"` を設定（`Dockerfile:38,54`、`config/application.rb:89`）。`.env.production` に無くてもイメージ側の値が効く | 実測                           |
 | **Elasticsearch**                    | **使っていない**（`.env.production` に設定なし）                                                                                                                                                 | 実測                           |
 | **New Relic**                        | **OTEL でアプリのトレース・メトリクスを送信中**（`OTEL_EXPORTER_OTLP_ENDPOINT`）                                                                                                                 | 実測                           |
@@ -498,6 +498,8 @@ GitHub Actions によるデプロイ自動化（`releases/` + `current` 方式�
 （比べた案と理由は [`deploy.md`](deploy.md)）。セルフホスト
 ランナーは採用しない方針です（このフォークはパブリックリポジトリで、フォークからの PR で
 任意コードがサーバー上で実行され得るため）。
+Web サーバーではもう `git pull` しません。`~/live` には `docker-compose.yml` と `.env.production`
+だけを置き、`docker-compose.yml` はデプロイのたびにワークフローが送ります。
 
 ---
 
