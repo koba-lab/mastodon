@@ -11,7 +11,7 @@ on:
     # デプロイするバージョンは入力させず、ikatodon ブランチの docker-compose.yml から読む
     inputs:
       dry_run:
-        description: dry run。SSH や確認は本番と同じに行うが、git pull・compose pull・migration はせず、トンネルとコンテナは docker compose --dry-run で予測だけする
+        description: dry run。SSH や確認は本番と同じに行うが、docker-compose.yml の送付・compose pull・migration はせず、トンネルとコンテナは docker compose --dry-run で予測だけする
         required: false
         type: boolean
         default: true
@@ -214,6 +214,13 @@ jobs:
           done
           echo "node1 / node2 を見つけた"
 
+      # Web サーバーへ送る docker-compose.yml。version ジョブと同じコミットのもの
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: docker-compose.yml
+          sparse-checkout-cone-mode: false
+
       - name: Preflight
         env:
           GHCR_TOKEN: ${{ github.token }}
@@ -238,7 +245,8 @@ jobs:
             echo "ghcr.io/koba-lab/$repo:$VERSION: OK"
           done
 
-      # git pull と compose pull はまだ入れ替えない（動いているコンテナには影響しない）
+      # Web サーバーの ~/live に置くのは docker-compose.yml と .env.production だけ。
+      # docker-compose.yml を送って compose pull する。まだ入れ替えない（動いているコンテナには影響しない）
       - name: Prepare
         env:
           GHCR_TOKEN: ${{ github.token }}
@@ -248,13 +256,23 @@ jobs:
             ip=${!ip_var}
             echo "::group::node$i"
             on "$ip" 'docker compose version'
+            on "$ip" 'test -f ~/live/.env.production' || { echo "::error::node$i の ~/live に .env.production が無い"; exit 1; }
+            # メディアをホストにマウントしていないので、オブジェクトストレージを使う設定であること
+            on "$ip" 'grep -qx "S3_ENABLED=true" ~/live/.env.production' || { echo "::error::node$i の .env.production が S3_ENABLED=true ではない"; exit 1; }
             if [ "$DRY_RUN" = true ]; then
-              # git pull しない代わりに、pull できる状態か（ikatodon ブランチで、手を加えていないか）だけ見る
-              on "$ip" 'test "$(git -C ~/live rev-parse --abbrev-ref HEAD)" = ikatodon && test -z "$(git -C ~/live status --porcelain)"'
-              echo "（dry run のため実行しない）git pull / docker compose pull"
+              # 送る代わりに、今の docker-compose.yml との差分を出す
+              current=$(on "$ip" 'cat ~/live/docker-compose.yml')
+              rc=0
+              diff -u --label "node$i の docker-compose.yml" --label "送る docker-compose.yml" <(printf '%s\n' "$current") docker-compose.yml || rc=$?
+              case $rc in
+                0) echo "docker-compose.yml の差分なし" ;;
+                1) ;;
+                *) echo "::error::node$i の docker-compose.yml と比べられない"; exit 1 ;;
+              esac
+              echo "（dry run のため実行しない）docker-compose.yml の送付 / docker compose pull"
             else
-              on "$ip" 'git -C ~/live pull --ff-only origin ikatodon'
-              # pull したあとの実際の compose 設定（override も含む）で、web・sidekiq・streaming の
+              on "$ip" 'cat > ~/live/docker-compose.yml.tmp && mv ~/live/docker-compose.yml.tmp ~/live/docker-compose.yml' < docker-compose.yml
+              # 送ったあとの実際の compose 設定（override も含む）で、web・sidekiq・streaming の
               # イメージがそれぞれ期待する値と完全一致する
               # （config 全体は .env.production の中身を含むので取り寄せず、サービスごとのイメージだけを読む）
               for pair in "web ghcr.io/koba-lab/ikatodon" "sidekiq ghcr.io/koba-lab/ikatodon" "streaming ghcr.io/koba-lab/ikatodon-streaming"; do

@@ -60,13 +60,13 @@ services:
     # You can uncomment the following line if you want to not use the prebuilt image, for example if you have local code changes
     # build: .
     # sidekiq も同じイメージを使う（*ikatodon-image）
-    image: &ikatodon-image ghcr.io/koba-lab/ikatodon:v5.0.3
+    image: &ikatodon-image ghcr.io/koba-lab/ikatodon:v5.0.4
     restart: always
     env_file: .env.production
     # AGPL に沿って、公開するソースコードをこのフォークの同じタグに向ける
     environment:
       GITHUB_REPOSITORY: koba-lab/mastodon
-      SOURCE_TAG: v5.0.3
+      SOURCE_TAG: v5.0.4
     command: bundle exec puma -C config/puma.rb
     networks:
       - external_network
@@ -80,15 +80,16 @@ services:
     #   - db
     #   - redis
     #   # - es
-    volumes:
-      - ./public/system:/mastodon/public/system
+    # メディアはオブジェクトストレージに置くので、ホストのディレクトリはマウントしない
+    # volumes:
+    #   - ./public/system:/mastodon/public/system
 
   streaming:
     # You can uncomment the following lines if you want to not use the prebuilt image, for example if you have local code changes
     # build:
     #   dockerfile: ./streaming/Dockerfile
     #   context: .
-    image: ghcr.io/koba-lab/ikatodon-streaming:v5.0.3
+    image: ghcr.io/koba-lab/ikatodon-streaming:v5.0.4
     restart: always
     env_file: .env.production
     command: node ./streaming/index.js
@@ -117,8 +118,9 @@ services:
     networks:
       - external_network
       - internal_network
-    volumes:
-      - ./public/system:/mastodon/public/system
+    # メディアはオブジェクトストレージに置くので、ホストのディレクトリはマウントしない
+    # volumes:
+    #   - ./public/system:/mastodon/public/system
     healthcheck:
       test: ['CMD-SHELL', "ps aux | grep '[s]idekiq\ 8' || false"]
 
