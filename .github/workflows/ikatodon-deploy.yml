@@ -11,7 +11,7 @@ on:
     # デプロイするバージョンは入力させず、ikatodon ブランチの docker-compose.yml から読む
     inputs:
       dry_run:
-        description: dry run。SSH や確認は本番と同じに行うが、docker-compose.yml の送付・compose pull・migration はせず、トンネルとコンテナは docker compose --dry-run で予測だけする
+        description: dry run。SSH や確認は本番と同じに行うが、docker-compose.yml の送付・compose pull・migration・イメージの掃除はせず、トンネルとコンテナは docker compose --dry-run で予測だけする
         required: false
         type: boolean
         default: true
@@ -382,6 +382,19 @@ jobs:
           if [ "$DRY_RUN" != true ] && [ "$source_url" != "https://github.com/koba-lab/mastodon/tree/$VERSION" ]; then
             echo "::warning::source_url がまだ $VERSION を指していない（キャッシュの可能性あり。少し待って about ページを確認する）"
           fi
+
+      # どのコンテナも使っていないイメージを消す。コンテナがあれば止まっていても消えないので、トンネルのイメージも残る。
+      # ここに来た時点でデプロイは成功しているので、掃除の失敗は警告だけにする
+      - name: Remove unused images
+        timeout-minutes: 10
+        continue-on-error: true
+        run: |
+          for i in 1 2; do
+            ip_var=NODE${i}_SSH
+            echo "node$i"
+            on_change "${!ip_var}" 'docker image prune --all --force' | tail -n 1 ||
+              echo "::warning::node$i の使っていないイメージを消せなかった（デプロイは成功している）"
+          done
 
       - name: Remove SSH key
         if: always()
